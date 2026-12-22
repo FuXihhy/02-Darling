@@ -1,0 +1,6 @@
+.DS_Store
+/build/
+/Preview/
+/Tests/*/.build.*
+/Tests/*/Previews/
+/Tests/Planner/*.png
