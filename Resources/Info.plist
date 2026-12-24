@@ -6,7 +6,7 @@
 <key>CFBundleDisplayName</key><string>02 · Darling</string>
 <key>CFBundleIdentifier</key><string>local.darling02.preview</string>
 <key>CFBundleExecutable</key><string>Darling</string>
-<key>CFBundleVersion</key><string>17</string>
+<key>CFBundleVersion</key><string>22</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleIconFile</key><string>Darling.icns</string>
 <key>NSHighResolutionCapable</key><true/>

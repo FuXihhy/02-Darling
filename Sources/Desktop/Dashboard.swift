@@ -253,7 +253,7 @@ private struct Gallery:View {
                 Spacer()
                 Toggle("待机呼吸",isOn:$pet.breathing)
             }.toggleStyle(.switch).controlSize(.small)
-            Text("右键打开主界面，双击写便签。左右轻扫头顶可以摸摸头。\n在桌宠上捏合或按住 ⌥ 滚动，可调整大小。").font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text("右键打开主界面，双击写便签。停在头顶听她说话，左右轻扫摸摸头。\n在桌宠上捏合或按住 ⌥ 滚动，可调整大小。").font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }
     }
 }
@@ -261,11 +261,24 @@ private struct PrefsPage:View {
     @ObservedObject var pet:PetControls
     let nav:Navigation
     @ObservedObject var jobs: JobStore
-    let planner:PlannerStore
+    @ObservedObject var planner:PlannerStore
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
             Text("设置").font(.title.bold()).padding(.horizontal,24).padding(.top,22)
             Form {
+                Section("启动与提醒") {
+                    LoginItemSetting()
+                }
+                Section("悬停说话") {
+                    Toggle("停在头顶时，02 会和你说话", isOn: $pet.hoverTalk)
+                    Picker("提到日程时", selection: $pet.hoverSchedule) {
+                        ForEach(HoverSchedule.allCases, id: \.self) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }.disabled(!pet.hoverTalk)
+                    Text("用文字打招呼，偶尔提起未来两小时内的日程。已关闭提醒的日程不会提及。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("桌面") {
                     Toggle("桌宠置顶",isOn:$pet.inFront)
                     Text("只影响 02 和她的气泡。展开的「02の仕事」单独置顶，主窗口与桌面便签保持普通层级。").font(.caption).foregroundStyle(.secondary)
@@ -284,6 +297,11 @@ private struct PrefsPage:View {
                         Text("约 \(Int(pet.extraDelay)) 秒").monospacedDigit()
                     }
                     Button("找回桌宠并恢复交互"){nav.reset?()}
+                }
+                Section("备忘录") {
+                    Toggle("删除或清空备忘前询问", isOn: $planner.askBeforeDeletingNotes)
+                    Text("编辑时用 Esc 或 ⌘↩ 结束输入。误删后可在备忘录中按 ⌥⌘Z 撤销。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("连接") {
                     Toggle("本机 Codex 项目动态",isOn:$jobs.enabled)

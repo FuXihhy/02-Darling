@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 @MainActor func runChecks() throws {
+    LoginTests.main()
     let fm=FileManager.default
     let root=fm.temporaryDirectory.appendingPathComponent("02-QA-"+UUID().uuidString,isDirectory:true)
     try fm.createDirectory(at:root,withIntermediateDirectories:true)
@@ -59,6 +60,7 @@ import AppKit
     app.pet.visible=true
     app.panel.sync()
     precondition(app.panel.isVisible && !app.panel.canBecomeKey)
+    try checkHover(app)
     for (theme,pages) in [("light",SectionID.allCases),("dark",[.pet,.planner,.notes])] {
         let scheme:NSAppearance.Name=theme=="light" ? .aqua:.darkAqua
         win.appearance=NSAppearance(named:scheme)
@@ -141,33 +143,53 @@ import AppKit
     checkBedGesture(prefs)
     try checkGestures(app)
     try checkPull(app)
-    let before=app.planner.notes.count
-    // Drive the real quick-note path. Suppress only orderFront / keyboard focus.
-    app.planner.hidden=true
-    for n in [1,2] {
-        for type:NSEvent.EventType in [.leftMouseDown,.leftMouseUp] {
-            let e=NSEvent.mouseEvent(with:type,location:CGPoint(x:120,y:127),modifierFlags:[],timestamp:0,windowNumber:app.panel.windowNumber,context:nil,eventNumber:1,clickCount:n,pressure:1)!
-            if type == .leftMouseDown {surface.mouseDown(with:e)} else {surface.mouseUp(with:e)}
+    let before = app.planner.notes
+    let previousSelection = app.planner.selectedNote
+    app.planner.testingPanel = true
+    func doubleClick() {
+        for n in [1, 2] {
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: CGPoint(x: 120, y: 127), modifierFlags: [],
+                    timestamp: 0, windowNumber: app.panel.windowNumber, context: nil, eventNumber: 1, clickCount: n, pressure: 1)!
+                if type == .leftMouseDown { surface.mouseDown(with: event) }
+                else { surface.mouseUp(with: event) }
+            }
         }
+        rest(NSEvent.doubleClickInterval + 0.1)
     }
-    rest(NSEvent.doubleClickInterval+0.1)
-    precondition(app.planner.notes.count==before+1 && app.pet.now==nil)
-    let fresh=app.planner.notes[0]
-    precondition(fresh.pinned && fresh.text.isEmpty)
-    app.planner.update(fresh.id){ $0.text="记得带伞。\n\n傍晚回家前去一趟书店。" }
-    let sticky=PlannerPinPanel(store:app.planner,item:fresh,focus:false)
+    doubleClick()
+    let unused = app.planner.pinDraft!
+    let emptyPanel = app.planner.panels[unused.id]!
+    precondition(app.planner.notes == before && app.planner.selectedNote == previousSelection && app.pet.now == nil)
+    precondition(emptyPanel.alphaValue == 0 && emptyPanel.ignoresMouseEvents)
+    emptyPanel.performClose(nil)
+    rest()
+    app.planner.flush()
+    precondition(app.planner.pinDraft == nil && app.planner.panels[unused.id] == nil)
+    precondition(PlannerStore(directory: root).notes == before)
+    doubleClick()
+    let fresh = app.planner.pinDraft!
+    let sticky = app.planner.panels[fresh.id]!
     precondition(sticky.collectionBehavior.contains(.canJoinAllSpaces) && sticky.level == .normal)
     precondition(!sticky.collectionBehavior.contains(.fullScreenNone))
-    sticky.savePosition()
+    func noteEditor(_ view: NSView) -> NSTextView? {
+        if let field = view as? NSTextView, !field.isFieldEditor { return field }
+        return view.subviews.lazy.compactMap(noteEditor).first
+    }
+    let editor = noteEditor(sticky.contentView!)!
+    precondition(sticky.makeFirstResponder(editor))
+    editor.insertText("记得带伞。\n\n傍晚回家前去一趟书店。", replacementRange: editor.selectedRange())
     rest()
-    try capture(sticky.contentView!,"quick-note")
+    precondition(app.planner.pinDraft == nil && app.planner.notes.count == before.count + 1)
+    precondition(app.planner.panels[fresh.id] === sticky && noteEditor(sticky.contentView!) === editor)
+    try capture(sticky.contentView!, "quick-note")
     app.planner.flush()
-    let restored=PlannerStore(directory:root)
-    precondition(restored.note(fresh.id)?.pinned==true && restored.note(fresh.id)?.frame != nil && restored.note(fresh.id)?.text.contains("带伞")==true)
-    sticky.delegate=nil;sticky.close()
-    app.planner.pin(fresh.id,false)
-    app.planner.hidden=false
-    print("PASS double-click to a single pinned note, paper render, Chinese text, saved content and frame")
+    let restored = PlannerStore(directory: root)
+    precondition(restored.note(fresh.id)?.pinned == true && restored.note(fresh.id)?.frame == sticky.frame &&
+                 restored.note(fresh.id)?.text.contains("带伞") == true)
+    app.planner.pin(fresh.id, false)
+    app.planner.testingPanel = false
+    print("PASS double-click, discard unused sticky without a record, first Chinese input saves the same editor and frame")
     app.pet.play(.sweet,at:100)
     app.pet.tick(104)
     precondition(app.pet.now==nil)

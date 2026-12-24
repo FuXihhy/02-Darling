@@ -110,6 +110,12 @@ final class JobStore: ObservableObject {
     private var expiry: Task<Void,Never>?
     private var generation = 0
     private let overlay = JobOverlay()
+    var overlayFrames: [CGRect] {
+        [overlay.panel, overlay.bubble, overlay.flight].compactMap { window in
+            guard let window, window.isVisible else { return nil }
+            return window.frame
+        }
+    }
     private var positionPending = false
     private var animationRequested = false
     private var measureRequested = false

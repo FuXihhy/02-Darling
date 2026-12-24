@@ -7,10 +7,11 @@ struct NoteFlow {
         RunLoop.main.run(until: Date().addingTimeInterval(delay))
     }
 
-    static func window<V: View>(_ content: V, _ width: CGFloat, _ height: CGFloat) -> NSWindow {
+    static func window<V: View>(_ content: V, _ width: CGFloat, _ height: CGFloat,
+                                style: NSWindow.StyleMask = [.borderless]) -> NSWindow {
         let host = NSHostingView(rootView: content.frame(width: width, height: height).background(Color(nsColor: .windowBackgroundColor)))
         host.frame = NSRect(x: 0, y: 0, width: width, height: height)
-        let win = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let win = NSWindow(contentRect: host.frame, styleMask: style, backing: .buffered, defer: false)
         win.isReleasedWhenClosed = false
         win.contentView = host
         // AppKit must attach SwiftUI controls for clicks. Never activate this process or accept user input.
@@ -27,7 +28,8 @@ struct NoteFlow {
         host.layoutSubtreeIfNeeded()
         let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: rep)
-        try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/notes/\(name).png"))
+        let folder = ProcessInfo.processInfo.environment["DARLING_NOTES_PREVIEWS"] ?? "build/notes"
+        try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
     }
 
     static func first<T: NSView>(_ type: T.Type, in root: NSView) -> T? {
@@ -159,6 +161,219 @@ struct NoteFlow {
         print("PASS blank page single click, empty ⌘N, marked Chinese input, stable caret and safe no-result write")
     }
 
+    static func draftsAndTitles(in folder: URL) throws {
+        let store = PlannerStore(directory: folder)
+        store.hidden = true
+        let original = store.newNote(PlannerNote(text: "书店清单\n一本摄影集", favorite: true))
+        let page = window(PlannerNotesView(store: store), 665, 565)
+        defer { page.close() }
+        for i in 0..<4 {
+            if i == 3 { click(page, x: 587, y: 38) } // New note toolbar action
+            else { precondition(key("n", code: 45, flags: [.command], in: page)) }
+            let draft = editor(page)!
+            precondition(page.firstResponder === draft && draft.string.isEmpty && store.selectedNote == nil)
+            if i == 3 {
+                draft.insertText(" \t\n　", replacementRange: draft.selectedRange())
+                settle()
+            }
+            click(page, x: 120, y: 528)
+            precondition(store.selectedNote == nil && editor(page)?.string == "")
+            store.flush()
+            precondition(PlannerStore(directory: folder).notes.map(\.id) == [original])
+            click(page, x: 85, y: 174)
+            precondition(store.selectedNote == original)
+        }
+        try snapshot(page, "no-empty-rows")
+        click(page, x: 587, y: 38)
+        click(page, x: 590, y: 96) // Bookmark a blank draft, then dismiss it.
+        click(page, x: 120, y: 528)
+        precondition(store.notes.count == 1)
+        click(page, x: 587, y: 38)
+        let editorView = editor(page)!
+        let spaces = " \t\n　\n  "
+        editorView.insertText(spaces, replacementRange: editorView.selectedRange())
+        settle()
+        editorView.setMarkedText("du", selectedRange: NSRange(location: 2, length: 0),
+                                 replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle()
+        precondition(editorView.hasMarkedText() && store.notes.count == 1)
+        let words = "读书会  \n  \n  记得带书签"
+        editorView.insertText(words, replacementRange: editorView.markedRange())
+        settle()
+        let new = store.selectedNote!
+        precondition(editor(page) === editorView && page.firstResponder === editorView)
+        precondition(store.notes.count == 2 && store.note(new)?.text == spaces + words)
+        precondition(store.note(new)?.title == "读书会" && store.note(new)?.favorite == false)
+        precondition(NotesFilter().preview(store.note(new)!) == "记得带书签")
+        let date = Date().addingTimeInterval(7200)
+        store.schedule(new, for: date)
+        precondition(store.linked(new)?.title == "读书会")
+        store.update(new) { $0.text = "　\r\n \t\r\n  周末读书会  \r\n  记得带书签" }
+        settle()
+        precondition(store.linked(new)?.title == "周末读书会" && editorView.string == store.note(new)?.text)
+        try snapshot(page, "first-content-line")
+        click(page, x: 587, y: 38)
+        click(page, x: 615, y: 96) // A pin alone should not persist a blank note.
+        let tentative = store.pinDraft!
+        precondition(tentative.pinned && store.note(tentative.id) == nil && store.notes.count == 2)
+        store.pin(tentative.id, false)
+        precondition(store.pinDraft == nil)
+        // Existing blank records from earlier versions still need to survive.
+        let pinned = store.newNote(PlannerNote(pinned: true))
+        settle()
+        try snapshot(page, "title-required")
+        let legacy = store.newNote()
+        let attachment = store.newNote(PlannerNote(text: " \u{3000}\n", link: URL(string: "https://example.org/book")))
+        for id in [legacy, attachment, pinned] {
+            store.schedule(id, for: date)
+            store.save(PlannerEntry(title: "新备忘", date: date, noteID: id))
+            precondition(store.linked(id) == nil)
+        }
+        var closed = false
+        let popup = window(NoteReminderEditor(store: store, id: pinned) { closed = true }, 310, 575)
+        _ = key("\r", code: 36, flags: [], in: popup)
+        precondition(!closed && store.linked(pinned) == nil)
+        popup.close()
+        store.flush()
+        let reopened = PlannerStore(directory: folder)
+        precondition(reopened.notes == store.notes && reopened.entries == store.entries)
+        precondition(reopened.note(pinned)?.pinned == true && reopened.note(attachment)?.link != nil)
+        // Simulate a v19 linked title, including a legacy blank row, without
+        // mutating that archive simply by opening it.
+        let file = folder.appendingPathComponent("planner-v1.json")
+        var archive = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        var events = archive["events"] as! [[String: Any]]
+        events[0]["title"] = "新备忘"
+        archive["events"] = events
+        let oldData = try JSONSerialization.data(withJSONObject: archive)
+        try oldData.write(to: file)
+        let upgraded = PlannerStore(directory: folder)
+        upgraded.flush()
+        let after = try Data(contentsOf: file)
+        precondition(upgraded.notes == store.notes && upgraded.linked(new)?.title == "周末读书会" && after == oldData)
+        print("PASS ⌘N ×3 + toolbar cancellation, whitespace and Chinese composition, first nonblank title, legacy data, blank sticky/attachment and reminder guard")
+    }
+
+    static func temporaryPin(in folder: URL) throws {
+        let store = PlannerStore(directory: folder)
+        store.testingPanel = true
+        let file = folder.appendingPathComponent("planner-v1.json")
+        let seed = PlannerNote(favorite: true, motif: 3)
+        store.quickNote(seed)
+        settle()
+        let first = store.panels[seed.id]!
+        precondition(first.alphaValue == 0 && first.ignoresMouseEvents)
+        let input = editor(first)!
+        precondition(first.makeFirstResponder(input))
+        input.insertText(" \t\n　", replacementRange: input.selectedRange())
+        settle()
+        first.setFrame(NSRect(x: 30, y: 65, width: 315, height: 240), display: false)
+        first.savePosition()
+        store.quickNote()
+        store.quickNote()
+        settle()
+        precondition(store.panels.count == 1 && store.panels[seed.id] === first && input === editor(first))
+        precondition(store.pinDraft?.motif == seed.motif && store.pinDraft?.frame == first.frame)
+        precondition(store.notes.isEmpty && store.selectedNote == nil)
+        store.setPresentationHidden(true)
+        precondition(!first.isVisible)
+        store.setPresentationHidden(false)
+        settle()
+        precondition(first.isVisible && editor(first) === input && input.string == " \t\n　")
+        store.flush()
+        precondition(!FileManager.default.fileExists(atPath: file.path))
+        first.performClose(nil)
+        settle()
+        store.flush()
+        precondition(store.pinDraft == nil && store.panels.isEmpty && !FileManager.default.fileExists(atPath: file.path))
+
+        let active = store.newNote(PlannerNote(text: "不会误选另一条", favorite: true))
+        store.notesFilter = NotesFilter(query: "误选", scope: .favorites)
+        let preserved = store.notesFilter
+        store.quickNote()
+        settle()
+        let discarded = store.pinDraft!
+        let panel = store.panels[discarded.id]!
+        precondition(panel.makeFirstResponder(editor(panel)!))
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        NSApp.sendEvent(escape)
+        settle()
+        precondition(store.pinDraft == nil && store.panels[discarded.id] == nil && !panel.isVisible)
+        store.flush()
+        precondition(store.notesFilter == preserved && store.selectedNote == active)
+        precondition(PlannerStore(directory: folder).notes.map(\.id) == [active])
+
+        store.quickNote(seed)
+        settle()
+        let saved = store.panels[seed.id]!
+        let text = editor(saved)!
+        precondition(saved.makeFirstResponder(text))
+        saved.setFrame(NSRect(x: 20, y: 55, width: 321, height: 262), display: false)
+        saved.savePosition()
+        text.insertText("首字", replacementRange: text.selectedRange())
+        settle()
+        precondition(saved.firstResponder === text && editor(saved) === text && store.panels[seed.id] === saved)
+        text.insertText("没有丢", replacementRange: text.selectedRange())
+        settle()
+        store.flush()
+        let copy = PlannerStore(directory: folder)
+        let restored = copy.note(seed.id)!
+        precondition(restored.pinned && restored.favorite && restored.motif == 3 && restored.frame == saved.frame)
+        precondition(restored.text == "首字没有丢" && copy.notes.count == 2 && store.pinDraft == nil)
+        saved.performClose(nil)
+        settle()
+        precondition(store.note(seed.id)?.pinned == false && store.note(seed.id)?.text == restored.text)
+        print("PASS transient sticky reuses one editor, preserves style and frame, no writes for whitespace/close/Esc, resumes after hide, commits first text once")
+    }
+
+    static func filterNavigation(in folder: URL) throws {
+        let store = PlannerStore(directory: folder)
+        store.hidden = true
+        let outside = store.newNote(PlannerNote(text: "周末的书店"))
+        let first = store.newNote(PlannerNote(text: "读书会\n借书证", favorite: true))
+        let second = store.newNote(PlannerNote(text: "读书会\n书签", favorite: true))
+        let page = window(PlannerNotesView(store: store), 665, 565)
+        fill("读书会", in: page)
+        selectScope(.favorites, in: page)
+        store.selectedNote = first
+        settle()
+        page.contentView = nil
+        page.close()
+        let tab = window(PlannerNotesView(store: store), 665, 565)
+        defer { tab.close() }
+        let filter = NotesFilter(query: "读书会", scope: .favorites)
+        precondition(store.selectedNote == first && store.notesFilter == filter)
+        precondition(self.first(NSTextField.self, in: tab.contentView!)?.stringValue == filter.query)
+        precondition(self.first(NSSegmentedControl.self, in: tab.contentView!)?.selectedSegment == 1)
+        store.selectedNote = second
+        settle()
+        precondition(store.notesFilter == filter && store.previousSearch == nil)
+        store.selectedNote = first
+        settle()
+        store.selectedNote = outside
+        settle()
+        precondition(!store.notesFilter.active && editor(tab)?.string == store.note(outside)?.text)
+        try snapshot(tab, "jump-outside-search")
+        click(tab, x: 170, y: 38)
+        precondition(store.notesFilter == filter && store.selectedNote == first && store.previousSearch == nil)
+        try snapshot(tab, "restored-search")
+        precondition(key("n", code: 45, flags: [.command], in: tab))
+        let draft = editor(tab)!
+        draft.insertText("还书", replacementRange: draft.selectedRange())
+        settle()
+        precondition(editor(tab) === draft && tab.firstResponder === draft)
+        draft.insertText("清单", replacementRange: draft.selectedRange())
+        settle()
+        precondition(store.note(store.selectedNote)?.text == "还书清单" && !store.notesFilter.active)
+        click(tab, x: 170, y: 38)
+        precondition(store.selectedNote == first && store.notesFilter == filter)
+        store.flush()
+        precondition(!PlannerStore(directory: folder).notesFilter.active)
+        print("PASS search and favorites survive tab recreation, in-scope jump, out-of-scope jump and return to selected result, no persisted search")
+    }
+
     static func color(_ win: NSWindow, at point: CGPoint) -> Int {
         let view = win.contentView!
         view.layoutSubtreeIfNeeded()
@@ -198,12 +413,263 @@ struct NoteFlow {
         print("PASS 4 style clicks, distinct paper, sidebar, normal-level desktop note, preserved editing timestamp, restart")
     }
 
+    static func mutedReminders(in folder: URL) throws {
+        let store = PlannerStore(directory: folder)
+        store.testingPanel = true
+        store.onShowCalendar = {}
+        store.onShowNotes = {}
+        let sample = store.newNote(PlannerNote(text: "借书证办理\n准备证件和照片。"))
+        let calendar = Calendar.current
+        let future = calendar.date(byAdding: .day, value: 3, to: Date())!
+        let date = calendar.date(bySettingHour: 14, minute: 30, second: 37, of: future)!
+        store.schedule(sample, for: date)
+        var entry = store.linked(sample)!
+        entry.offsets = []
+        store.save(entry)
+        store.schedule(sample, for: date)
+        precondition(store.linked(sample)?.offsets.isEmpty == true)
+        let notes = window(PlannerNotesView(store: store), 665, 565)
+        let pin = window(PlannerPaper(store: store, id: sample, floating: true, autoFocus: false), 265, 182)
+        defer { notes.close(); pin.close() }
+        try snapshot(notes, "muted-note")
+        try snapshot(pin, "muted-pin")
+        var closed = 0
+        func popup(_ height: CGFloat = 537) -> NSWindow {
+            window(NoteReminderEditor(store: store, id: sample) { closed += 1 }, 310, height)
+        }
+        let unchanged = popup()
+        try snapshot(unchanged, "muted-reminder")
+        click(unchanged, x: 270, y: 503)
+        unchanged.close()
+        precondition(closed == 1 && store.linked(sample)?.date == date)
+        precondition(store.entries.count == 1 && store.linked(sample)?.offsets.isEmpty == true)
+        let edited = popup()
+        fill("1545", in: edited)
+        precondition(key("\r", code: 36, flags: [], in: edited))
+        edited.close()
+        let revised = store.linked(sample)!
+        precondition(closed == 2 && revised.id == entry.id && revised.offsets.isEmpty)
+        precondition(PlannerDates.time(revised.date) == "15:45")
+        store.flush()
+        let reload = PlannerStore(directory: folder)
+        reload.testingPanel = true
+        reload.checkReminders(now: revised.date.addingTimeInterval(90), resuming: true)
+        precondition(reload.pending.isEmpty && reload.linked(sample)?.offsets.isEmpty == true)
+        let cancelled = popup()
+        click(cancelled, x: 275, y: 470)
+        click(cancelled, x: 212, y: 503)
+        cancelled.close()
+        precondition(closed == 3 && store.linked(sample)?.offsets.isEmpty == true)
+        let enabled = popup()
+        click(enabled, x: 275, y: 470)
+        try snapshot(enabled, "enabled-reminder")
+        click(enabled, x: 270, y: 503)
+        enabled.close()
+        precondition(closed == 4 && store.linked(sample)?.offsets == [0] && store.entries.count == 1)
+        try snapshot(notes, "enabled-note")
+        store.checkReminders(now: revised.date)
+        precondition(store.pending.count == 1 && store.pending.first?.event == entry.id)
+        store.respond(to: store.pending, minutes: 5, now: revised.date)
+        let disabled = popup()
+        click(disabled, x: 275, y: 470)
+        click(disabled, x: 270, y: 503)
+        disabled.close()
+        precondition(closed == 5 && store.linked(sample)?.offsets.isEmpty == true)
+        store.flush()
+        let resumed = PlannerStore(directory: folder)
+        resumed.testingPanel = true
+        resumed.checkReminders(now: revised.date.addingTimeInterval(301), resuming: true)
+        precondition(resumed.pending.isEmpty && resumed.entries.count == 1)
+        print("PASS silent linked event, unchanged seconds, edit time, reload, cancel switch, explicit enable, once-only delivery and mute during snooze")
+
+        var daily = store.linked(sample)!
+        daily.allDay = true
+        daily.cycle = .weekdays
+        daily.offsets = [0, 1440]
+        store.save(daily)
+        let multiple = popup()
+        try snapshot(multiple, "all-day-rule")
+        precondition(key("\r", code: 36, flags: [], in: multiple))
+        multiple.close()
+        let same = store.linked(sample)!
+        precondition(closed == 6 && same.allDay && same.cycle == .weekdays && same.offsets == [0, 1440])
+        precondition(same.date == revised.date && store.selectedDay == same.firstOccurrence())
+        print("PASS linked all-day, weekday start, custom offsets and actual calendar destination")
+
+        var single = same
+        single.cycle = .once
+        single.allDay = false
+        single.offsets = [0]
+        store.save(single)
+        store.toggle(single.id, on: single.date)
+        settle()
+        let done = popup()
+        try snapshot(notes, "finished-note")
+        try snapshot(pin, "finished-pin")
+        try snapshot(done, "finished-reminder")
+        precondition(key("\r", code: 36, flags: [], in: done))
+        done.close()
+        precondition(store.linked(sample)?.isDone(single.date) == true)
+        store.flush()
+        let checked = PlannerStore(directory: folder)
+        checked.testingPanel = true
+        checked.checkReminders(now: single.date.addingTimeInterval(10))
+        precondition(checked.pending.isEmpty)
+        let sameDay = popup()
+        fill("1615", in: sameDay)
+        precondition(key("\r", code: 36, flags: [], in: sameDay))
+        sameDay.close()
+        precondition(store.linked(sample)?.isDone(single.date) == true)
+        let moved = popup(559)
+        click(moved, x: 268, y: 346) // 一周后
+        try snapshot(moved, "reschedule-finished")
+        precondition(key("\r", code: 36, flags: [], in: moved))
+        moved.close()
+        var weekly = store.linked(sample)!
+        precondition(!weekly.isDone(weekly.date) && weekly.offsets == [0] && PlannerDates.time(weekly.date) == "16:15")
+        print("PASS completed one-off keeps the check on same-day edits, changing the date restores the alert")
+
+        weekly.cycle = .week
+        store.save(weekly)
+        let later = calendar.date(byAdding: .day, value: 21, to: weekly.date)!
+        store.selectedDay = later
+        var jumps = 0
+        store.onShowCalendar = { jumps += 1 }
+        let jump = popup(559)
+        click(jump, x: 258, y: 32)
+        jump.close()
+        precondition(jumps == 1 && store.selectedDay == later)
+        let series = popup(559)
+        fill("1730", in: series)
+        precondition(key("\r", code: 36, flags: [], in: series))
+        series.close()
+        let changed = store.linked(sample)!
+        precondition(calendar.isDate(changed.date, inSameDayAs: weekly.date))
+        precondition(calendar.isDate(store.selectedDay, inSameDayAs: later))
+        precondition(PlannerDates.time(store.selectedDay) == "17:30" && changed.occurrence(on: later) == store.selectedDay)
+        try snapshot(notes, "later-occurrence")
+        print("PASS jump and time-only edit from a later weekly occurrence keep the selected day and series start")
+
+        for invalid in ["", "https://", "https:///path", "https://.", "https://%00", "http://?name", "codex://", "file://", "javascript:alert(0)"] {
+            precondition(PlannerLink.url(invalid) == nil, "Unexpected URL accepted: \(invalid)")
+        }
+        for valid in [" https://example.org/新书清单 ", "http://localhost:8080", "codex://threads/demo", "file:///tmp/书店 清单.pdf"] {
+            precondition(PlannerLink.url(valid) != nil, "Unexpected URL rejected: \(valid)")
+        }
+        print("PASS shared links reject incomplete URLs and preserve local files, international paths and Codex conversations")
+    }
+
+    static func clearAndUndo(in folder: URL) throws {
+        let suite = "local.darling.delete-test." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let store = PlannerStore(directory: folder, preferences: prefs)
+        store.testingPanel = true
+        let text = "明信片展览\n带上相机"
+        let id = store.newNote(PlannerNote(text: text))
+        store.schedule(id, for: Date().addingTimeInterval(7200))
+        let original = store.linked(id)!
+        store.flush()
+        let win = window(PlannerNotesView(store: store), 665, 565, style: [.titled, .closable])
+        defer { win.close() }
+
+        func clear() {
+            let view = editor(win)!
+            precondition(win.makeFirstResponder(view))
+            settle()
+            view.selectAll(nil)
+            view.deleteBackward(nil)
+            settle(0.45)
+            precondition(view.string.isEmpty && store.noteAlert == nil)
+        }
+        func escape() {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
+                context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                isARepeat: false, keyCode: 53)!
+            NSApp.sendEvent(event)
+            settle()
+        }
+        func answer(delete: Bool) throws {
+            let alert = store.noteAlert!
+            precondition(alert.window.alphaValue == 0 && alert.window.ignoresMouseEvents)
+            precondition(win.attachedSheet === alert.window && alert.showsSuppressionButton)
+            try snapshot(alert.window, delete ? "delete-confirm" : "clear-confirm")
+            alert.suppressionButton!.performClick(nil)
+            alert.buttons[delete ? 1 : 0].performClick(nil)
+            settle(0.5)
+            precondition(win.attachedSheet == nil)
+        }
+        clear()
+        precondition(PlannerStore(directory: folder, preferences: prefs).note(id)?.text == text)
+        precondition(store.linked(id) == original)
+        editor(win)!.insertText("新标题", replacementRange: NSRange(location: 0, length: 0))
+        settle()
+        precondition(store.linked(id)?.title == "新标题" && store.noteAlert == nil)
+        let view = editor(win)!
+        precondition(win.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        for _ in 0..<3 {
+            view.deleteBackward(nil)
+            settle(0.08)
+        }
+        precondition(view.string.isEmpty && store.linked(id)?.title == "新标题")
+        store.flush()
+        precondition(PlannerStore(directory: folder, preferences: prefs).note(id)?.text == "新标题")
+        escape()
+        precondition(store.noteAlert?.informativeText.contains("「新标题」") == true)
+        try answer(delete: false)
+        precondition(store.askBeforeDeletingNotes && editor(win)?.string == "新标题")
+        let saved = store.linked(id)
+        store.requestNoteDeletion(id, in: win)
+        settle()
+        try answer(delete: true)
+        let copy = PlannerStore(directory: folder, preferences: prefs)
+        precondition(!copy.askBeforeDeletingNotes && copy.note(id) == nil && copy.linked(id) == nil)
+        precondition(key("z", code: 6, flags: [.option,.command], in: win))
+        precondition(store.linked(id) == saved && store.note(id)?.text == "新标题")
+        clear()
+        escape()
+        precondition(store.noteAlert == nil && store.note(id) == nil)
+        store.undoNoteRemoval()
+        precondition(PlannerStore(directory: folder, preferences: prefs).linked(id) == saved)
+        store.askBeforeDeletingNotes = true
+        precondition(PlannerStore(directory: folder, preferences: prefs).askBeforeDeletingNotes)
+        print("PASS pending clear, replacement, Escape, cancel, opt-out, re-enable and undo with linked calendar entry")
+
+        final class CloseGate: NSObject, NSWindowDelegate {
+            let store: PlannerStore
+            init(_ store: PlannerStore) { self.store = store }
+            func windowShouldClose(_ sender: NSWindow) -> Bool { !store.requestClearOnClose(sender) }
+        }
+        let gate = CloseGate(store)
+        win.delegate = gate
+        defer { withExtendedLifetime(gate) { win.delegate = nil } }
+        settle()
+        clear()
+        win.performClose(nil)
+        settle()
+        try answer(delete: false)
+        precondition(win.isVisible && editor(win)?.string == "新标题")
+        clear()
+        win.performClose(nil)
+        settle()
+        try answer(delete: true)
+        precondition(!win.isVisible && store.note(id) == nil && store.linked(id) == nil)
+        print("PASS cancel keeps the main window and text, confirmation finishes closing the window")
+    }
+
     static func main() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("02-Notes-" + UUID().uuidString)
         defer { try? files.removeItem(at: root) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        try clearAndUndo(in: root.appendingPathComponent("clear-and-undo"))
+        try temporaryPin(in: root.appendingPathComponent("temporary-pin"))
+        try draftsAndTitles(in: root.appendingPathComponent("drafts"))
+        try filterNavigation(in: root.appendingPathComponent("filters"))
+        try mutedReminders(in: root.appendingPathComponent("muted"))
         try firstPage(in: root.appendingPathComponent("blank"))
         let store = PlannerStore(directory: root)
         store.hidden = true  // Pin events only touch our temporary store.
@@ -235,7 +701,7 @@ struct NoteFlow {
         try snapshot(pin, "pin")
         try styles(store, id: sample, notes: notes, pin: pin, folder: root)
         var saved = false
-        let popup = window(NoteReminderEditor(store: store, id: sample) { saved = true }, 310, 504)
+        let popup = window(NoteReminderEditor(store: store, id: sample) { saved = true }, 310, 537)
         try snapshot(popup, "reminder")
         click(popup, x: 96, y: 333)  // 明天
         fill("1415", in: popup)
@@ -334,31 +800,39 @@ struct NoteFlow {
         fill("不存在的标题", in: notes)
         let initialCount = store.notes.count
         precondition(key("n", code: 45, flags: [.command], in: notes))
-        precondition(store.notes.count == initialCount + 1 && searchField.stringValue.isEmpty)
+        precondition(store.notes.count == initialCount && searchField.stringValue == "不存在的标题")
         precondition(notes.firstResponder === editor(notes))
         precondition(key("n", code: 45, flags: [.command], in: notes))
-        precondition(store.notes.count == initialCount + 1)
-        precondition(store.note(store.selectedNote)?.pinned == false)
+        precondition(store.notes.count == initialCount && store.selectedNote == nil)
+        precondition(editor(notes)?.string.isEmpty == true)
         precondition(key("f", code: 3, flags: [.command], in: notes))
         precondition(notes.firstResponder === searchField.currentEditor())
         // The header action should work even with keyboard focus in the search field.
+        store.testingPanel = true
+        store.hidden = false
         click(notes, x: 475, y: 38)  // 新建便签
-        try snapshot(notes, "new")
-        let new = store.selectedNote!
-        precondition(store.note(new)?.pinned == true && editor(notes)?.string == "")
-        precondition(first(NSScrollView.self, in: notes.contentView!)!.contentView.bounds.minY > 0)
-        let noteEditor = editor(notes)!
-        precondition(notes.makeFirstResponder(noteEditor))
+        let new = store.pinDraft!.id
+        let temporary = store.panels[new]!
+        try snapshot(temporary, "new")
+        precondition(store.notes.count == initialCount && store.selectedNote == nil && store.note(new) == nil)
+        precondition(searchField.stringValue == "不存在的标题")
+        let noteEditor = editor(temporary)!
+        precondition(temporary.makeFirstResponder(noteEditor))
         settle()
         // Simulate the NSTextInputClient composition and final commit, without changing system input sources.
         let marked = NSAttributedString(string: "tiandian", attributes: [.underlineStyle: 1])
         noteEditor.setMarkedText(marked, selectedRange: NSRange(location: 8, length: 0),
                                  replacementRange: NSRange(location: NSNotFound, length: 0))
         settle()
-        precondition(noteEditor.hasMarkedText())
+        precondition(noteEditor.hasMarkedText() && store.notes.count == initialCount && store.note(new) == nil)
         noteEditor.insertText("甜点", replacementRange: noteEditor.markedRange())
         settle()
         precondition(!noteEditor.hasMarkedText() && store.note(new)?.text == "甜点")
+        precondition(store.note(new)?.pinned == true && store.selectedNote == new && editor(notes)?.string == "甜点")
+        precondition(store.pinDraft == nil && temporary.firstResponder === noteEditor && editor(temporary) === noteEditor)
+        precondition(first(NSScrollView.self, in: notes.contentView!)!.contentView.bounds.minY > 0)
+        store.pin(new, false)
+        store.hidden = true
         notes.appearance = NSAppearance(named: .darkAqua)
         settle()
         try snapshot(notes, "dark")

@@ -19,7 +19,7 @@ func localClickEvent(_ type: NSEvent.EventType, in window: NSWindow, at point: C
     // Wait for two consistent measurements. Never retry a view action.
     func roundTrip(_ origin: CGPoint) -> CGPoint? {
         NSApp.postEvent(event(origin), atStart: true)
-        let mask: NSEvent.EventTypeMask = type == .leftMouseDown ? .leftMouseDown : .leftMouseUp
+        let mask = NSEvent.EventTypeMask(rawValue: 1 << type.rawValue)
         guard let result = NSApp.nextEvent(matching: mask, until: Date(timeIntervalSinceNow:0.05),
                                            inMode: .default, dequeue: true) else { return nil }
         precondition(result.windowNumber == window.windowNumber)

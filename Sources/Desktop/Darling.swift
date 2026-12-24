@@ -17,6 +17,7 @@ import Combine
 @MainActor final class DarlingApp:NSObject,NSApplicationDelegate,NSMenuDelegate,NSWindowDelegate {
     var status:NSStatusItem?
     let nav=Navigation()
+    let speaker = HoverSpeaker()
     let pet:PetControls
     let planner:PlannerStore
     let jobs:JobStore
@@ -28,14 +29,19 @@ import Combine
     let isolated:Bool
     init(directory:URL,isolated:Bool=false) {
         self.directory=directory;self.isolated=isolated
-        pet=PetControls(isolated ? UserDefaults(suiteName:"local.darling.test."+directory.lastPathComponent)!:.standard)
-        planner=PlannerStore(directory:directory)
+        let preferences = isolated ? UserDefaults(suiteName:"local.darling.test."+directory.lastPathComponent)! : .standard
+        pet=PetControls(preferences)
+        planner=PlannerStore(directory:directory, preferences:preferences)
         ambient=AmbientStore(directory:directory)
         jobs=JobStore(directory:directory)
         super.init()
     }
     func connect(){
         panel=PetPanel(pet)
+        panel.surface.onHover = { [weak self] change in
+            guard let self else { return }
+            self.speaker.respond(change, to: self.panel, planner: self.planner, jobs: self.jobs)
+        }
         panel.surface.showHome={ [weak self] in self?.show(.pet) }
         panel.surface.newNote={ [weak self] in self?.quickNote() }
         panel.onMove={ [weak self] in self?.jobs.followPetIfNeeded() }
@@ -71,8 +77,8 @@ import Combine
         tray.button?.toolTip="02 · Darling"
         let primary=menu();primary.delegate=self;tray.menu=primary;status=tray
         panel.sync()
-        planner.restorePins()
         if !CommandLine.arguments.contains("--background") {show(.pet)}
+        planner.restorePins()
 
     }
     // A small, mirrored wing and horn on each side of a single heart.
@@ -161,11 +167,14 @@ import Combine
         NSApp.activate()
         w.makeKeyAndOrderFront(nil)
     }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        !planner.requestClearOnClose(sender)
+    }
     func windowWillClose(_ note:Notification) {
         if note.object as? NSWindow === mainWindow {nav.sound=false;nav.timer=false;planner.flush()}
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
-        show();return true
+        show();planner.checkReminders();return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{false}
     func applicationWillTerminate(_ notification:Notification) {

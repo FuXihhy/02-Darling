@@ -172,12 +172,15 @@ struct PlannerDateChooser: View {
     @Binding var selection: Date
     var showsShortcuts = true
     @State private var hovered: Date?
+    // Keep the intended day only while a shorter month is clipping it.
+    // A clock edit on that day must not turn a temporary 28 into a new choice.
+    @State private var clipped: (date: Date, wanted: Int)?
     private var c: Calendar { PlannerDates.calendar }
     var body: some View {
         let dates = PlannerDates.days(selection, monthly: true)
         VStack(spacing: 7) {
             HStack {
-                PlannerMonthMenu(selection: $selection)
+                PlannerMonthMenu(selection: Binding(get: { selection }, set: pick))
                 Spacer()
                 Button { step(-1) } label: { Image(systemName: "chevron.left") }.help("上个月")
                 Button { step(1) } label: { Image(systemName: "chevron.right") }.help("下个月")
@@ -222,11 +225,30 @@ struct PlannerDateChooser: View {
                 }.controlSize(.regular)
             }
         }.frame(width: 282, height: showsShortcuts ? 300 : 263)
+            .onChange(of: c.startOfDay(for: selection)) { _, day in
+                // Presets or clock adjustments outside this view can change the day.
+                if let clipped, !c.isDate(day, inSameDayAs: clipped.date) { self.clipped = nil }
+            }
     }
     private func step(_ direction: Int) {
-        if let next = c.date(byAdding: .month, value: direction, to: selection) { selection = next }
+        let c = self.c
+        let wanted = clipped?.wanted ?? c.component(.day, from: selection)
+        // Move directly to the target day. Adding a month and then correcting
+        // its day can change the clock if the intermediate day has a DST gap.
+        guard let first = c.dateInterval(of: .month, for: selection)?.start,
+              let month = c.date(byAdding: .month, value: direction, to: first),
+              let length = c.range(of: .day, in: .month, for: month)?.count,
+              let day = c.date(byAdding: .day, value: min(wanted, length) - 1, to: month),
+              let days = c.dateComponents([.day], from: c.startOfDay(for: selection), to: day).day,
+              let result = c.date(byAdding: .day, value: days, to: selection) else { return }
+        clipped = wanted > length ? (result, wanted) : nil
+        selection = result
     }
-    private func pick(_ day: Date) { selection = PlannerDates.applyingTime(selection, to: day) }
+    private func pick(_ day: Date) {
+        // Re-selecting the highlighted 28th explicitly also resets the anchor.
+        clipped = nil
+        selection = PlannerDates.applyingTime(selection, to: day)
+    }
 }
 
 extension PlannerDates {

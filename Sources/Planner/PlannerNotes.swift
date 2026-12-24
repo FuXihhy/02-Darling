@@ -27,6 +27,19 @@ private extension URL {
     }
 }
 
+private extension PlannerEntry {
+    // A completed occurrence must not silence the rest of a recurring series.
+    var finishedOnce: Bool { cycle == .once && isDone(date) }
+    var reminderSymbol: String {
+        if finishedOnce { return "checkmark.circle.fill" }
+        return offsets.isEmpty ? "bell" : "bell.fill"
+    }
+    var reminderHint: String {
+        if finishedOnce { return "已完成，不再提醒" }
+        return offsets.isEmpty ? "已关联日历，不提醒" : "已设置提醒"
+    }
+}
+
 struct NotesFilter: Equatable {
     var query = ""
     var scope: NotesScope = .all
@@ -61,38 +74,78 @@ struct NotesFilter: Equatable {
                 }
             }
         }
-        if let next = note.text.split(whereSeparator: \.isNewline).dropFirst().first {
+        if let next = note.contentLines.dropFirst().first {
             return String(next.prefix(90))
         }
         return link
     }
 }
 
+// Use the editor's own window for sheets and shortcuts. A sticky and the
+// dashboard may be displaying the same note at the same time.
+@MainActor private final class PaperWindow: ObservableObject {
+    weak var anchor: NSView?
+    var window: NSWindow? { anchor?.window }
+}
+
+private struct PaperAnchor: NSViewRepresentable {
+    let reference: PaperWindow
+    var finish: (() -> Void)? = nil
+    func makeNSView(context: Context) -> KeyView {
+        let view = KeyView()
+        reference.anchor = view
+        return view
+    }
+    func updateNSView(_ view: KeyView, context: Context) { view.finish = finish }
+
+    @MainActor final class KeyView: NSView {
+        var finish: (() -> Void)?
+        private var monitor: Any?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                let consumed = MainActor.assumeIsolated {
+                    guard let self, let finish = self.finish, let window = self.window, e.window === window,
+                          !self.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+                          let editor = window.firstResponder as? NSTextView, !editor.isFieldEditor,
+                          !editor.hasMarkedText() else { return false }
+                    let flags = e.modifierFlags.intersection([.command, .control, .option, .shift])
+                    guard (e.keyCode == 53 && flags.isEmpty) ||
+                            ([36, 76].contains(e.keyCode) && flags == .command) else { return false }
+                    if !e.isARepeat { finish() }
+                    return true
+                }
+                return consumed ? nil : e
+            }
+        }
+    }
+}
+
 @MainActor
 struct PlannerNotesView: View {
     @ObservedObject var store: PlannerStore
-    @State private var filter = NotesFilter()
-    // Keep the first blank page out of the archive. Reuse its UUID on first
+    private var filter: NotesFilter { store.notesFilter }
+    // Keep every blank page out of the archive. Reuse its UUID on first
     // input so the native text view, selection and marked text stay in place.
     @State private var blank = PlannerNote()
-    @State private var deleting: PlannerNote?
+    @StateObject private var parent = PaperWindow()
     @State private var focusNew: UUID?
+    @State private var beforeDraft: UUID?
     @FocusState private var searching: Bool
 
     private func create(floating: Bool) {
-        filter = NotesFilter()
         searching = false
         if floating {
             store.quickNote()
-        } else if store.notes.isEmpty {
-            focusNew = blank.id
-        } else if let active = store.note(store.selectedNote),
-                  active.text.isEmpty, active.link == nil, !active.pinned, !active.favorite,
-                  store.linked(active.id) == nil {
-            // Repeated ⌘N on an unedited page never creates duplicate empty rows.
-            focusNew = active.id
         } else {
-            focusNew = store.newNote()
+            // ⌘N and the toolbar open a local draft. Cancelling it leaves
+            // the current results alone, even when the library is not empty.
+            if let current = store.selectedNote { beforeDraft = current }
+            store.selectedNote = nil
+            focusNew = blank.id
         }
     }
 
@@ -104,7 +157,7 @@ struct PlannerNotesView: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             }.buttonStyle(.plain).keyboardShortcut("f", modifiers: .command)
                 .accessibilityLabel("搜索备忘").help("搜索备忘（⌘F）")
-            TextField("搜索内容或链接", text: $filter.query).textFieldStyle(.plain)
+            TextField("搜索内容或链接", text: $store.notesFilter.query).textFieldStyle(.plain)
                 .focused($searching)
                 .onSubmit {
                     if let id = store.selectedNote {
@@ -113,11 +166,11 @@ struct PlannerNotesView: View {
                     }
                 }
                 .onExitCommand {
-                    if filter.query.isEmpty { searching = false } else { filter.query = "" }
+                    if filter.query.isEmpty { searching = false } else { store.notesFilter.query = "" }
                 }
                 .onChange(of: searching) { _, value in if value { focusNew = nil } }
             if !filter.query.isEmpty {
-                Button { filter.query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
+                Button { store.notesFilter.query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清空搜索")
             }
         }
@@ -149,7 +202,11 @@ struct PlannerNotesView: View {
                     Spacer(minLength: 3)
                     if note.pinned { Image(systemName: "pin.fill").help("已固定").accessibilityLabel("已固定") }
                     if note.link != nil { Image(systemName: "paperclip") }
-                    if store.linked(note.id) != nil { Image(systemName: "bell.fill") }
+                    if let event = store.linked(note.id) {
+                        Image(systemName: event.reminderSymbol)
+                            .foregroundStyle(event.finishedOnce ? Color.green : Color.secondary)
+                            .accessibilityLabel(event.reminderHint).help(event.reminderHint)
+                    }
                 }.font(.caption).foregroundStyle(.secondary)
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -161,10 +218,13 @@ struct PlannerNotesView: View {
             Button(note.favorite ? "取消收藏" : "收藏", systemImage: note.favorite ? "bookmark.slash" : "bookmark") { store.update(note.id) { $0.favorite.toggle() } }
             Button(note.pinned ? "从桌面收回" : "钉到桌面", systemImage: note.pinned ? "pin.slash" : "pin") { store.pin(note.id, !note.pinned) }
             if let entry = store.linked(note.id), let show = store.onShowCalendar {
-                Button("在日历中查看", systemImage: "calendar") { store.selectedDay = entry.date; show() }
+                Button("在日历中查看", systemImage: "calendar") {
+                    store.selectedDay = entry.selection(afterEditing: entry, from: store.selectedDay)
+                    show()
+                }
             }
             Divider()
-            Button("删除备忘…", systemImage: "trash", role: .destructive) { deleting = note }
+            Button("删除备忘…", systemImage: "trash", role: .destructive) { store.requestNoteDeletion(note.id, in: parent.window) }
         }
     }
 
@@ -174,6 +234,8 @@ struct PlannerNotesView: View {
         Button {
             searching = false
             focusNew = nil
+            beforeDraft = nil
+            blank = PlannerNote()
             store.selectedNote = nil
         } label: {
             Color.clear.contentShape(Rectangle())
@@ -184,7 +246,7 @@ struct PlannerNotesView: View {
         let ids = rows.map(\.id)
         return VStack(spacing: 10) {
             searchBar
-            Picker("显示备忘", selection: $filter.scope) {
+            Picker("显示备忘", selection: $store.notesFilter.scope) {
                 ForEach(NotesScope.allCases, id: \.self) { scope in Text(scope.rawValue).tag(scope) }
             }.pickerStyle(.segmented).labelsHidden()
             ScrollViewReader { reader in
@@ -200,7 +262,7 @@ struct PlannerNotesView: View {
                                         Text("还没有备忘")
                                     } else {
                                         Text(!filter.term.isEmpty ? "没有匹配的备忘" : (filter.scope == .favorites ? "还没有收藏" : "桌面上还没有便签"))
-                                        Button("查看全部备忘") { filter = NotesFilter() }.buttonStyle(.link)
+                                        Button("查看全部备忘") { store.notesFilter = NotesFilter() }.buttonStyle(.link)
                                     }
                                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 42)
                             }
@@ -237,6 +299,20 @@ struct PlannerNotesView: View {
             HStack(spacing: 12) {
                 Text("备忘录").font(.title.bold())
                 Text("\(rows.count)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                if store.previousSearch != nil {
+                    Button("返回筛选", systemImage: "arrow.uturn.backward") {
+                        searching = false
+                        focusNew = nil
+                        store.returnToSearch()
+                    }.buttonStyle(.link).font(.callout)
+                }
+                if store.lastRemovedNote != nil {
+                    Button { store.undoNoteRemoval() } label: {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                    }.buttonStyle(.plain).help("撤销删除备忘（⌥⌘Z）")
+                        .accessibilityLabel("撤销删除备忘")
+                        .keyboardShortcut("z", modifiers: [.option, .command])
+                }
                 Spacer()
                 Button { create(floating: true) } label: { Label("新建便签", systemImage: "pin") }
                     .help("新建一张桌面便签")
@@ -249,12 +325,23 @@ struct PlannerNotesView: View {
                 sidebar(rows, selected: selected?.id)
                 PlannerPaper(store: store, id: page.id, floating: false, autoFocus: focusNew == page.id,
                              draft: selected == nil ? $blank : nil,
-                             remove: selected == nil ? nil : { deleting = page },
+                             remove: selected == nil ? nil : { store.requestNoteDeletion(page.id, in: parent.window) },
+                             leaveDraft: {
+                                 let prior = beforeDraft
+                                 focusNew = nil
+                                 beforeDraft = nil
+                                 blank = PlannerNote()
+                                 if let prior, ids.contains(prior) { store.selectedNote = prior }
+                             },
                              willEdit: { edited in
-                    // A blank page during an empty search is always a fresh
-                    // note. Clear the filter only when the user writes to it.
-                    if selected == nil { filter = NotesFilter() }
-                    else if !filter.term.isEmpty && !filter.matches(edited) { filter.query = "" }
+                    // Keep the editor and caret if a draft or an edit no longer
+                    // matches the search. Changing a bookmark or pin still
+                    // selects the next result in its scope.
+                    if selected == nil {
+                        store.revealNote(edited, from: beforeDraft)
+                    } else if !filter.term.isEmpty && !NotesFilter(query: filter.query).matches(edited) {
+                        store.revealNote(edited, from: edited.id)
+                    }
                 }).id(page.id)
             }.disabled(store.blocked)
         }.padding(24)
@@ -269,21 +356,12 @@ struct PlannerNotesView: View {
             }
         }
         .onChange(of: store.selectedNote) { _, new in
-            if new == blank.id { blank = PlannerNote() }
-            // A jump from a desktop note or reminder takes priority over a stale filter.
-            if let new, !ids.contains(new) { filter = NotesFilter() }
-        }
-        .alert("删除这条备忘？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
-            Button("取消", role: .cancel) { }
-            Button("删除", role: .destructive) {
-                let neighbors = ids.filter { $0 != item.id }
-                let index = ids.firstIndex(of: item.id) ?? 0
-                let next = neighbors.indices.contains(index) ? neighbors[index] : neighbors.last
-                let replaced = selected?.id == item.id
-                store.removeNote(item.id)
-                if replaced { store.selectedNote = next }
+            if new != nil {
+                beforeDraft = nil
+                blank = PlannerNote()
             }
-        } message: { item in Text("「\(String(item.title.prefix(40)))」会随桌面便签和关联提醒一起移除，原始附件会保留。") }
+        }
+        .background(PaperAnchor(reference: parent))
     }
 }
 
@@ -293,9 +371,12 @@ struct NoteReminderEditor: View {
     let id: UUID
     let close: () -> Void
     @State private var selected: Date
+    @State private var notifyOverride: Bool?
+    @State private var timed = false
     @State private var valid = true
     @State private var confirmRemove = false
     private var linked: PlannerEntry? { store.linked(id) }
+    private var needsTitle: Bool { linked == nil && store.note(id)?.hasTitle != true }
 
     init(store: PlannerStore, id: UUID, close: @escaping () -> Void) {
         self.store = store
@@ -304,29 +385,90 @@ struct NoteReminderEditor: View {
         _selected = State(initialValue: store.linked(id)?.date ?? Date().addingTimeInterval(1800))
     }
 
-    private var minute: Date { PlannerDates.calendar.dateInterval(of: .minute, for: selected)?.start ?? selected }
-    private var inPast: Bool { minute <= Date() }
+    private var notify: Bool { notifyOverride ?? (linked?.offsets.isEmpty != true) }
+    private var allDay: Bool { linked?.allDay == true && !timed }
+    private var appointment: Date {
+        // An unchanged minute can represent a stored timestamp with seconds.
+        // Preserve that exact occurrence and its completion/delivery history.
+        let c = PlannerDates.calendar
+        if let old = linked?.date, c.isDate(selected, equalTo: old, toGranularity: .minute) { return old }
+        return c.dateInterval(of: .minute, for: selected)?.start ?? selected
+    }
+    private var draft: PlannerEntry {
+        var event = linked ?? PlannerEntry(title: "", date: appointment)
+        event.date = appointment
+        event.allDay = allDay
+        if notify && event.offsets.isEmpty { event.offsets = [0] }
+        return event
+    }
+    private var completed: Bool {
+        guard let event = linked, event.finishedOnce else { return false }
+        return Calendar.current.isDate(event.firstOccurrence(), inSameDayAs: draft.firstOccurrence())
+    }
+    private var reminderLabel: String {
+        guard notify else { return "不提醒" }
+        let offsets = linked?.offsets ?? []
+        if offsets.count > 1 { return "已设 \(offsets.count) 个提醒" }
+        switch offsets.first {
+        case 1440: return allDay ? "前一天 09:00 提醒" : "提前一天提醒"
+        case 0, nil: return allDay ? "当天 09:00 提醒" : "准时提醒"
+        case .some(let minutes): return "提前 \(minutes) 分钟提醒"
+        }
+    }
+    private var pastAlert: Bool {
+        guard notify, !completed else { return false }
+        let event = draft
+        return event.cycle == .once && event.expiredOffsets(at: .now) == event.offsets
+    }
 
     var body: some View {
         VStack(spacing: 9) {
             HStack {
-                Label(linked == nil ? "添加提醒" : "编辑提醒", systemImage: "bell").font(.headline)
+                Label(linked == nil ? "关联日历" : "编辑日程", systemImage: "calendar").font(.headline)
                 Spacer()
                 if let event = linked, let show = store.onShowCalendar {
                     Button("在日历中查看") {
-                        store.selectedDay = event.date
+                        store.selectedDay = event.selection(afterEditing: event, from: store.selectedDay)
                         close()
                         show()
                     }.buttonStyle(.link)
                 }
             }
+            if needsTitle {
+                Text("请先在备忘中写下标题。").font(.callout).foregroundStyle(PlannerTheme.red)
+            }
             PlannerDateChooser(selection: $selected)
             Divider()
-            PlannerTimeChooser(selection: $selected, valid: $valid)
-            if valid && inPast {
-                Text("这个时间已经过去，请选择以后的时间。").font(.caption).foregroundStyle(.orange)
-            } else if let existing = linked, existing.cycle != .once || existing.allDay {
-                Text(existing.cycle != .once ? "更改时间会调整整个重复系列。" : "保存时会改为定时提醒。").font(.caption).foregroundStyle(.secondary)
+            if linked?.allDay == true {
+                Toggle("全天", isOn: Binding(get: { allDay }, set: { timed = !$0 }))
+                    .toggleStyle(.switch).controlSize(.small)
+            }
+            if !allDay { PlannerTimeChooser(selection: $selected, valid: $valid) }
+            HStack {
+                if completed, let event = linked {
+                    Label { Text(event.reminderHint) } icon: {
+                        Image(systemName: event.reminderSymbol).foregroundStyle(.green)
+                    }
+                    Spacer()
+                } else {
+                    Label(reminderLabel, systemImage: notify ? "bell.fill" : "bell")
+                        .foregroundStyle(notify ? PlannerTheme.red : .secondary)
+                    Spacer()
+                    Toggle("启用提醒", isOn: Binding(get: { notify }, set: { notifyOverride = $0 }))
+                        .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                        .accessibilityIdentifier("note.reminder.enabled")
+                }
+            }.frame(height: 24)
+            if (valid || allDay) && pastAlert {
+                Text("提醒时间已过，请改到将来或关闭提醒仅作记录。").font(.caption).foregroundStyle(.orange)
+            } else if !completed, linked?.finishedOnce == true {
+                Text("改期后，这项日程将恢复为未完成。").font(.caption).foregroundStyle(.secondary)
+            } else if let existing = linked, existing.cycle != .once {
+                if !Calendar.current.isDate(selected, inSameDayAs: draft.firstOccurrence()) {
+                    Text("从 \(PlannerDates.heading(draft.firstOccurrence())) 起，按工作日重复。").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("上方日期为起始日，修改会应用到整个系列。").font(.caption).foregroundStyle(.secondary)
+                }
             }
             HStack {
                 if let event = linked {
@@ -342,12 +484,13 @@ struct NoteReminderEditor: View {
                 Spacer()
                 Button("取消", action: close).keyboardShortcut(.cancelAction)
                 Button("保存") {
-                    guard valid, !inPast else { return }
-                    store.schedule(id, for: minute)
-                    store.selectedDay = minute
+                    guard valid || allDay, !pastAlert, !needsTitle else { return }
+                    let old = linked
+                    store.schedule(id, for: appointment, notify: completed ? nil : notifyOverride, allDay: allDay)
+                    store.selectedDay = store.linked(id)?.selection(afterEditing: old, from: store.selectedDay) ?? selected
                     close()
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled(!valid || inPast)
+                    .disabled((!valid && !allDay) || pastAlert || needsTitle)
             }
         }.buttonStyle(.bordered).tint(PlannerTheme.red).frame(width: 282).padding(14)
     }
@@ -361,6 +504,9 @@ struct PlannerPaper: View {
     let autoFocus: Bool
     var draft: Binding<PlannerNote>? = nil
     var remove: (() -> Void)? = nil
+    var leaveDraft: (() -> Void)? = nil
+    @StateObject private var parent = PaperWindow()
+    @State private var beforeErasing: String?
     var willEdit: ((PlannerNote) -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
     @FocusState private var writing: Bool
@@ -377,12 +523,41 @@ struct PlannerPaper: View {
         return draft.wrappedValue
     }
     private var binding: Binding<String> {
-        Binding(get: { current?.text ?? "" }, set: { value in edit { $0.text = value } })
+        Binding(get: { store.pendingText(id) ?? current?.text ?? "" }, set: { value in
+            if let saved = store.note(id), saved.hasTitle, saved.link == nil {
+                if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    store.stageBlank(id, whitespace: value, restore: beforeErasing ?? saved.text, in: parent.window)
+                    return
+                }
+                // A run of Backspaces should restore the whole sentence on
+                // cancel, not just the final character.
+                if saved.text.hasPrefix(value) && value.count < saved.text.count {
+                    if beforeErasing == nil { beforeErasing = saved.text }
+                } else { beforeErasing = nil }
+            }
+            store.resumeWriting(id)
+            edit { $0.text = value }
+        })
+    }
+
+    private func finishWriting() {
+        writing = false
+        beforeErasing = nil
+        if store.requestClearIfNeeded(id) { return }
+        guard store.note(id) == nil else { return }
+        if floating { store.pin(id, false) }
+        else { leaveDraft?() }
+    }
+
+    private func endIfEmpty() {
+        guard store.pendingText(id) != nil else { return }
+        let target = id
+        DispatchQueue.main.async { store.requestClearIfNeeded(target) }
     }
     private func edit(_ action: (inout PlannerNote) -> Void) {
         if let draft, var note = current, store.note(id) == nil {
             action(&note)
-            if note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && note.link == nil && !note.pinned {
+            if !note.hasTitle && note.link == nil {
                 draft.wrappedValue = note
                 return
             }
@@ -397,10 +572,8 @@ struct PlannerPaper: View {
         }
     }
     @discardableResult
-    private func setLink(_ link: URL) -> Bool {
-        guard link.isFileURL || (
-            ["https", "http", "codex"].contains(link.scheme?.lowercased() ?? "") && link.host?.isEmpty == false
-        ) else {
+    private func setLink(_ input: String) -> Bool {
+        guard let link = PlannerLink.url(input) else {
             let reason = "请使用完整的网页地址、Codex 链接或本地文件。"
             if attach { feedback = reason } else { store.message = reason }
             return false
@@ -410,19 +583,24 @@ struct PlannerPaper: View {
         attach = false
         return true
     }
-    private func attachURL() {
-        guard let url = URL(string: linkText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            feedback = "请填写完整网址或选取文件。"
-            return
-        }
-        setLink(url)
-    }
     private func chooseFile() {
         let pick = NSOpenPanel()
         pick.canChooseDirectories = true
         pick.allowsMultipleSelection = false
         pick.prompt = "关联"
-        if pick.runModal() == .OK, let link = pick.url { setLink(link) }
+        if pick.runModal() == .OK, let link = pick.url { setLink(link.absoluteString) }
+    }
+
+    private var commands: some View {
+        let finish: (() -> Void)? = (motifs || attach || showAlertDate) ? nil : { finishWriting() }
+        return PaperAnchor(reference: parent, finish: finish)
+    }
+    private func wordCount(_ item: PlannerNote) -> String {
+        if store.pendingText(id) != nil {
+            return store.askBeforeDeletingNotes ? "已清空 · Esc 确认" : "已清空 · Esc 删除"
+        }
+        if writing && !item.hasTitle { return "Esc 取消" }
+        return "\(item.text.count) 字"
     }
 
     var body: some View {
@@ -447,7 +625,7 @@ struct PlannerPaper: View {
                         }
                     }
                     if !floating {
-                        if draft == nil {
+                        if store.note(id) != nil {
                             Text(item.edited, format: .dateTime.month().day().hour().minute().locale(Locale(identifier:"zh_CN")))
                                 .foregroundStyle(.secondary).font(.caption).lineLimit(1)
                         } else {
@@ -460,8 +638,9 @@ struct PlannerPaper: View {
                             .foregroundStyle(item.favorite ? accent : Color.primary)
                     }.help(item.favorite ? "取消收藏" : "收藏").accessibilityLabel(item.favorite ? "取消收藏" : "收藏")
                     Button {
-                        if draft != nil { edit { $0.pinned = true } }
-                        store.pin(id, !item.pinned)
+                        if !floating && store.note(id) == nil {
+                            store.quickNote(item)
+                        } else { store.pin(id, !item.pinned) }
                     } label: {
                         Image(systemName: item.pinned ? "pin.slash" : "pin")
                     }.help(item.pinned ? "收回便签，保留备忘" : "钉到桌面")
@@ -473,7 +652,7 @@ struct PlannerPaper: View {
                 Divider()
                 ZStack(alignment: .topLeading) {
                     if item.text.isEmpty && !writing {
-                        Text(draft == nil ? "写点什么…" : "点击这里，写下你的想法…")
+                        Text(store.note(id) != nil ? "写点什么…" : "点击这里，写下你的想法…")
                             .foregroundStyle(.secondary).padding(.horizontal, 5).padding(.top, 2).allowsHitTesting(false)
                     }
                     TextEditor(text: binding)
@@ -502,8 +681,11 @@ struct PlannerPaper: View {
                             .lineLimit(1).truncationMode(.middle)
                         }.buttonStyle(.link).help(link.absoluteString)
                         Spacer()
-                        Button { edit { $0.link = nil } } label: { Image(systemName: "xmark.circle") }
-                            .buttonStyle(.plain).help("移除关联")
+                        Button {
+                            if item.hasTitle { edit { $0.link = nil } }
+                            else { store.requestNoteDeletion(id, in: parent.window) }
+                        } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.plain).help(item.hasTitle ? "移除关联" : "删除仅含附件的备忘，保留原文件")
                     }
                 }
                 Divider()
@@ -517,37 +699,46 @@ struct PlannerPaper: View {
                         .popover(isPresented: $attach) {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("关联资料").font(.headline)
-                                TextField("https://", text: $linkText).onSubmit { attachURL() }
+                                TextField("https://", text: $linkText).onSubmit { setLink(linkText) }
+                                    .onChange(of: linkText) { _, _ in feedback = "" }
                                 if !feedback.isEmpty { Text(feedback).foregroundStyle(.secondary) }
                                 HStack {
                                     Button("选取文件…") { chooseFile() }
                                     Spacer()
-                                    Button("保存链接") { attachURL() }.buttonStyle(.borderedProminent)
+                                    Button("保存链接") { setLink(linkText) }.buttonStyle(.borderedProminent)
                                         .tint(PlannerTheme.red).disabled(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
                             }.buttonStyle(.bordered).frame(width: 270).padding()
                         }
                     let existing = store.linked(id)
+                    let needsTitle = existing == nil && !item.hasTitle
                     Button { showAlertDate = true } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: existing == nil ? "bell" : "bell.fill")
-                                .foregroundStyle(existing == nil ? Color.primary : accent)
                             if let e = existing {
-                                Text(e.date, format: .dateTime.month().day().locale(Locale(identifier: "zh_CN")))
-                                Text(e.allDay ? "全天" : PlannerDates.time(e.date)).monospacedDigit()
-                            } else { Text("提醒") }
+                                let date = e.selection(afterEditing: e, from: store.selectedDay)
+                                Image(systemName: e.reminderSymbol)
+                                    .foregroundStyle(e.finishedOnce ? Color.green : (e.offsets.isEmpty ? Color.secondary : accent))
+                                Text(date, format: .dateTime.month().day().locale(Locale(identifier: "zh_CN")))
+                                Text(e.allDay ? "全天" : PlannerDates.time(date)).monospacedDigit()
+                                if e.finishedOnce { Text("已完成").foregroundStyle(.secondary) }
+                                else if e.offsets.isEmpty { Text("不提醒").foregroundStyle(.secondary) }
+                            } else {
+                                Label(needsTitle ? "写下标题后可提醒" : "提醒", systemImage: "bell")
+                            }
                         }.lineLimit(1).minimumScaleFactor(0.85)
                     }
-                    .disabled(draft != nil)
-                    .help(draft != nil ? "写下备忘后可添加提醒" : (existing == nil ? "设置日历提醒" : "调整提醒时间或转到日历"))
+                    .disabled(needsTitle)
+                    .help(needsTitle ? "首个非空行是标题，写下后可设置提醒" : (existing == nil ? "设置日历提醒" : "调整提醒时间或转到日历"))
                     .popover(isPresented: $showAlertDate) {
                         NoteReminderEditor(store: store, id: id) { showAlertDate = false }
                     }
                     Spacer(minLength: 0)
                     if floating, let show = store.onShowNotes {
-                        Button { store.selectedNote = id; show() } label: { Image(systemName: "arrow.up.right.square") }.help("打开备忘录")
+                        Button { store.selectedNote = id; show() } label: { Image(systemName: "arrow.up.right.square") }
+                            .disabled(store.note(id) == nil).help("打开备忘录")
                     } else if !floating {
-                        Text("\(item.text.count) 字").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(wordCount(item))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }.buttonStyle(.plain)
             }
@@ -566,8 +757,13 @@ struct PlannerPaper: View {
             .overlay(RoundedRectangle(cornerRadius: floating ? 0 : 13).stroke(style.accent.opacity(dragTarget ? 1 : 0.21), lineWidth: dragTarget ? 2 : 1).allowsHitTesting(false))
             .dropDestination(for: URL.self) { urls, _ in
                 guard let url = urls.first else { return false }
-                return setLink(url)
+                return setLink(url.absoluteString)
             } isTargeted: { dragTarget = $0 }
+            .background(commands)
+            .onChange(of: writing) { _, active in
+                if !active { beforeErasing = nil; endIfEmpty() }
+            }
+            .onDisappear { endIfEmpty() }
             .onChange(of: autoFocus, initial: true) { _, start in
                 if start { DispatchQueue.main.async { writing = true } }
             }
@@ -636,6 +832,13 @@ struct PaperStyleChooser: View {
     }
 }
 
+/// Reuse the existing fourth paper motif in calendar links, including its
+/// optical adjustments for small sizes. Existing notes keep their saved ID.
+struct StreliziaMark: View {
+    let size: CGFloat
+    var body: some View { PlannerPinSymbol(type: 3, size: size) }
+}
+
 /// The same enamel motif is used at list, chooser and watermark sizes.
 /// Draw in a 100-unit square. Keep the seams broad at 18 pt and omit hairlines.
 private struct PlannerPinSymbol: View {
@@ -701,19 +904,89 @@ private struct PlannerPinSymbol: View {
                 paint(polygon(9,90, 43,51, 75,24, 51,53, 14,95),0x1B6A6A)
                 paint(polygon(29,64, 37,68, 31,76, 23,71),0xF5B147,0x704029,2)
             case 3:
-                // Strelizia crest. One continuous white mask, scarlet fins and a gold V.
-                paint(polygon(50,12, 80,32, 78,65, 62,84, 50,94, 38,84, 22,65, 20,32),0xFFFEF7,0x452038,4)
-                paired {
-                    paint(polygon(49,15, 18,29, 8,64, 11,84, 30,66, 28,44, 50,32), ruby,plum,3)
-                    paint(polygon(28,43, 19,65, 12,79, 29,63),0xA51037)
-                    paint(polygon(28,48, 50,61, 50,72, 39,72, 30,64),0x321D34)
-                    paint(polygon(32,55, 46,63, 43,68, 36,65),0xFFAE18)
-                    paint(polygon(2,10, 42,36, 48,52, 25,39),0xFFB418,0x7D311C,2.8)
-                    if !small { paint(polygon(8,16, 38,36, 30,35),0xFFF88E) }
+                // A single rising diagonal from the swept armour to the star.
+                // At list size keep a broad visor and omit the plate seams.
+                let edge: CGFloat = small ? 3.8 : 2.3
+                let ink = 0x401934, pearl = 0xFFFDF9, shadow = 0xD6D4E7
+                let red = 0xF32240, garnet = 0xB10836, amber = 0xFFB916
+                func sweep(_ x: CGFloat, _ y: CGFloat, _ lines: (inout Path) -> Void) -> Path {
+                    var p = Path()
+                    p.move(to: point(x, y))
+                    lines(&p)
+                    p.closeSubpath()
+                    return p
                 }
-                paint(polygon(50,3, 63,35, 50,61, 37,35),ruby,plum,3)
-                paint(polygon(50,9, 50,53, 40,35),0xFF6A4C)
-                paint(polygon(44,80, 56,80, 50,85),0xB11B3A)
+                paint(sweep(2, 52) {
+                    $0.addQuadCurve(to: point(79, 8), control: point(29, 17))
+                    $0.addQuadCurve(to: point(2, 52), control: point(38, small ? 24 : 21))
+                }, 0x0ABAC5)
+                if !small {
+                    paint(sweep(16, 46) {
+                        $0.addQuadCurve(to: point(77, 10), control: point(51, 16))
+                        $0.addQuadCurve(to: point(16, 46), control: point(44, 23))
+                    }, 0x44D7D1)
+                }
+
+                // Helmet, visor and forward-tilted faceplate.
+                paint(polygon(32,51, 60,29, 77,29, 84,36, 81,40, 87,43, 84,47,
+                              85,54, 68,60, 57,68, 36,66), ink, ink, edge)
+                paint(polygon(59,42, 79,40, 86,43, 83,46, 84,53, 71,57, 62,55), pearl)
+                paint(polygon(54,36, 70,37, 81,39, 77,45, 60,48), ink)
+                paint(polygon(small ? 59 : 62,39, 79,37, 75,43, 70,44), amber)
+                if !small {
+                    paint(polygon(68,40, 76,38, 73,41), 0xFFFFBC)
+                    paint(polygon(77,49, 82,47.7, 82,49), garnet)
+                    paint(polygon(64,50, 73,55, 83,53, 71,57, 63,55), shadow)
+                }
+                paint(sweep(6, 63) {
+                    $0.addQuadCurve(to: point(37, 37), control: point(16, 47))
+                    $0.addLine(to: point(19, 39))
+                    $0.addQuadCurve(to: point(66, 22), control: point(42, 20))
+                    $0.addQuadCurve(to: point(84, 34), control: point(79, 23))
+                    $0.addLine(to: point(80, 38))
+                    $0.addQuadCurve(to: point(50, 46), control: point(68, 32))
+                    $0.addLine(to: point(42, 54))
+                    $0.addQuadCurve(to: point(6, 63), control: point(26, 54))
+                }, red, ink, edge)
+                paint(polygon(3,53, 24,37, 46,33, 27,44), pearl, ink, edge * 0.84)
+                if !small {
+                    paint(polygon(33,33, 54,24, 65,24, 48,29), 0xFF8886)
+                    paint(polygon(16,57, 33,49, 48,46, 41,53, 26,54), garnet)
+                    paint(polygon(76,27, 80,36, 82,34), pearl)
+                }
+
+                // The long lance and the gold antenna share one point.
+                paint(polygon(47,35, 65,24, 90,10, 70,35, 55,41, 60,33), amber, ink, edge * 0.87)
+                if !small {
+                    paint(polygon(58,31, 87,12, 69,29, 65,28), 0xFFED7D)
+                    paint(polygon(71,21, 89,10, 74,24), pearl, ink, 1.2)
+                }
+                paint(polygon(90,1, 92,8, 99,10, 92,12, 90,19, 88,12, 81,10, 88,8), 0xFFC32E, 0xBD550C, small ? 1.9 : 1.1)
+                paint(polygon(47,46, 56,40, 61,40, 70,59, 61,66, 57,55), pearl, ink, edge * 0.8)
+                if !small {
+                    paint(polygon(57,47, 63,50, 68,59, 62,64), shadow)
+                    paint(polygon(53,44, 61,45, 64,50), red)
+                }
+
+                // Two wide, interleaved vanes read as a moving shoulder at 18 pt.
+                paint(sweep(4, 93) {
+                    $0.addLine(to: point(17, 75))
+                    $0.addLine(to: point(4, 78))
+                    $0.addQuadCurve(to: point(51, 51), control: point(24, 56))
+                    $0.addQuadCurve(to: point(63, 65), control: point(60, 53))
+                    $0.addQuadCurve(to: point(33, 94), control: point(53, 78))
+                    $0.addLine(to: point(39, 78))
+                }, pearl, ink, edge)
+                paint(sweep(8, 75) {
+                    $0.addQuadCurve(to: point(44, 57), control: point(21, 63))
+                    $0.addLine(to: point(26, 71))
+                }, red)
+                paint(polygon(8,89, 35,64, 52,58, 56,66, 47,65, 39,76), red)
+                if !small {
+                    paint(polygon(35,90, 49,70, 59,62, 61,65), shadow)
+                    paint(polygon(15,85, 35,64, 48,60, 33,70), 0xFF7377)
+                    paint(polygon(5,96, 32,84, 26,90), 0x1EBEC4)
+                }
             default:
                 // White diadem with the two notches below the roots of the horns.
                 var band = Path()

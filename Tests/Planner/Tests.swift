@@ -59,6 +59,7 @@ struct PlannerTests {
         precondition(daily.collect(now: date(3,8,9,31), calendar: cal))
         var reloaded = try JSONDecoder().decode(PlannerEntry.self, from: JSONEncoder().encode(daily))
         precondition(!reloaded.collect(now: date(3,8,9,32), calendar: cal))
+        reloaded.notices = nil // A pre-18 archive has only the deferred timestamp.
         reloaded.deferred = date(3,8,9,40)
         precondition(reloaded.collect(now: date(3,8,9,41), calendar: cal))
         precondition(!reloaded.collect(now: date(3,8,9,41), calendar: cal))
@@ -71,8 +72,9 @@ struct PlannerTests {
         precondition(repeating.occurrence(on: date(3,31,1,0), calendar: cal) == date(3,31,8,0))
         repeating.cycle = .weekdays
         precondition(repeating.occurrence(on: date(3,8,10,30), calendar: cal) == nil)
-        precondition(!repeating.collect(now: date(3,9,8,50), calendar: cal))
-        print("PASS recurrence, DST, year crossing, reminder delivery, persisted duplicate prevention, snooze, stale alerts")
+        precondition(repeating.collect(now: date(3,9,8,50), calendar: cal))
+        precondition(!repeating.collect(now: date(3,9,8,55), calendar: cal))
+        print("PASS recurrence, DST, year crossing, reminder delivery, persisted duplicate prevention, snooze, overdue recovery")
         precondition(PlannerDates.defaultTime(date(1,1,0,0), now: date(1,1,9,4), in: cal) == date(1,1,9,45))
         precondition(PlannerDates.defaultTime(date(12,31,0,0), now: date(12,31,23,53), in: cal) == date(12,31,23,59))
         precondition(PlannerDates.defaultTime(date(4,1,0,0), now: date(3,3,21,0), in: cal) == date(4,1,9,0))
@@ -101,7 +103,14 @@ struct PlannerTests {
             precondition(Calendar.current.component(.weekday, from: days.last!) == 1)
         }
         print("PASS planner month layouts, leap years, daylight saving, 24-hour parsing and late-night defaults")
-        if CommandLine.arguments.contains("--interact") { calendarFlow(root) }
+        if CommandLine.arguments.contains("--interact") {
+            calendarFlow(root)
+            try checkReminderRecovery()
+            try checkReminderPanel(root)
+            checkPaging(root)
+            try checkDayMarkers(root)
+            try checkEditor19()
+        }
         if CommandLine.arguments.contains("--snapshot") {
             _ = NSApplication.shared
             let target = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DARLING_CAL_PREVIEWS"] ?? "Tests/Planner")
@@ -179,6 +188,10 @@ struct PlannerTests {
         }
         win.contentView = NSHostingView(rootView: PlannerCalendarView(store: model).frame(width: 670, height: 565))
         win.orderBack(nil)
+        // Let the first hosting layout finish before dispatching the first
+        // mouse-down, including when the test suite runs under load.
+        settle()
+        win.contentView?.displayIfNeeded()
         settle()
         click(77, 165) // empty corner of the adjacent-month cell, well outside the printed number
         precondition(PlannerDates.dayID(model.selectedDay) == "2026-11-30")
@@ -251,7 +264,7 @@ struct PlannerTests {
         }
         click(444, 158)
         settle()
-        precondition(wheelTime() == "20:15")
+        precondition(wheelTime() == "20:15", "Wheel after manual input: \(wheelTime())")
         scroll(0, units: .line, amount: -1)
         precondition(wheelTime() == "21:15")
         scroll(1, units: .pixel, amount: -11)
@@ -289,6 +302,7 @@ struct PlannerTests {
         func exportWheels(_ host: NSView, dark: Bool = false) {
             guard CommandLine.arguments.contains("--snapshot") else { return }
             let folder = ProcessInfo.processInfo.environment["DARLING_CAL_PREVIEWS"] ?? "Tests/Planner"
+            try! FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
             settle()
             settle()
             let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -314,7 +328,7 @@ struct PlannerTests {
         click(569, 512)
         precondition(model.entries.isEmpty)
         scroll(1, units: .line, amount: 1)
-        precondition(wheelTime() == "20:15")
+        precondition(wheelTime() == "20:15", "Wheel after manual input: \(wheelTime())")
         click(529, 163)
         settle()
         precondition(wheelViews(editor).isEmpty && field.stringValue == "20:15")

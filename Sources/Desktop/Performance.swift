@@ -37,6 +37,10 @@ enum Routine: String, CaseIterable, Identifiable {
         }
     }
 }
+enum HoverSchedule: String, CaseIterable {
+    case time = "只说时间", title = "时间和标题", off = "不提日程"
+}
+
 enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural = "自然" }
 
 @MainActor final class PetControls: ObservableObject {
@@ -51,6 +55,8 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
     @Published var peekEnabled:Bool {didSet{save(peekEnabled,"peekEnabled")}}
     var edge:PeekEdge? {didSet{prefs.set(edge?.rawValue,forKey:"peekEdge")}}
     @Published var frozen: Bool { didSet { save(frozen,"frozen") } }
+    @Published var hoverTalk: Bool { didSet { save(hoverTalk, "hoverTalk") } }
+    @Published var hoverSchedule: HoverSchedule { didSet { save(hoverSchedule.rawValue, "hoverSchedule") } }
     @Published var breathing:Bool {didSet {save(breathing,"breathing")}}
     @Published var track: Bool { didSet { save(track,"track") } }
     @Published var snap: Bool { didSet { save(snap,"snap") } }
@@ -87,13 +93,15 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
         self.chooseBed=chooseBed
         self.chooseGrumpy=chooseGrumpy
         prefs = defaults
-        defaults.register(defaults:["inFront":true,"breathing":true,"hideFullScreen":true,"peekEnabled":true,"track":true,"height":Self.defaultHeight,"snap":true,"delay":35.0])
+        defaults.register(defaults:["inFront":true,"hoverTalk":true,"breathing":true,"hideFullScreen":true,"peekEnabled":true,"track":true,"height":Self.defaultHeight,"snap":true,"delay":35.0])
         height = min(Self.sizes.upperBound,max(Self.sizes.lowerBound,defaults.double(forKey:"height")))
         inFront = defaults.bool(forKey:"inFront")
         hideFullScreen = defaults.bool(forKey:"hideFullScreen")
         peekEnabled=defaults.bool(forKey:"peekEnabled")
         edge=PeekEdge(rawValue:defaults.string(forKey:"peekEdge") ?? "")
         frozen = defaults.bool(forKey:"frozen")
+        hoverTalk = defaults.bool(forKey: "hoverTalk")
+        hoverSchedule = HoverSchedule(rawValue: defaults.string(forKey: "hoverSchedule") ?? "") ?? .time
         breathing=defaults.bool(forKey:"breathing")
         track = defaults.bool(forKey:"track")
         snap = defaults.bool(forKey:"snap")

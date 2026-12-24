@@ -26,10 +26,39 @@ import Combine
     private var grabBegan:Double=0
     private var cachedTransitionScale:CGFloat=0
     private var stroke=HeadStroke()
+    private var hover = HeadHover()
+    private var lastSchedule: HoverSchedule?
+    var onHover: ((HeadHover.Change) -> Void)?
+    private func cancelHover() {
+        if hover.cancel() == .dismiss { onHover?(.dismiss) }
+    }
+    private func onHead(_ point: CGPoint) -> Bool {
+        (190...822).contains(point.x) && (13...510).contains(point.y)
+    }
+    func sampleHover(_ pos: CGPoint, landmark q: CGPoint, at time: Double, pressed: Bool, hit: Bool) {
+        guard desktop, onHover != nil else { return }
+        let inside = hit && bounds.contains(pos) && onHead(q)
+        if !inside {
+            let change = hover.sample(nil, at: time)
+            if change != .none { onHover?(change) }
+            return
+        }
+        guard pet.hoverTalk, !pet.pass, pet.visible, !pet.presenting, !paused,
+              !down, !pressed, placement == nil, time >= ignoreStrokeUntil,
+              !pet.playlist, pet.now != .pat, pet.now != .lifted, pet.now != .land,
+              pet.now != .sleepy, pet.now?.isWake != true, pet.now?.isRun != true else {
+            cancelHover()
+            return
+        }
+        let change = hover.sample(pos, at: time)
+        if change == .show { lastSchedule = pet.hoverSchedule }
+        if change != .none { onHover?(change) }
+    }
     private var ignoreStrokeUntil:Double=0
     private var cachedEdge:PeekEdge?
     private var edge:PeekEdge? {desktop ? pet.edge:nil}
     func cancelStroke() {
+        cancelHover()
         stroke.clear()
         ignoreStrokeUntil=ProcessInfo.processInfo.systemUptime+0.3
     }
@@ -39,8 +68,7 @@ import Combine
               bounds.contains(pos) else {stroke.clear();return}
         let raw=landmark(pos)
         let q=paintedBed.map{raw.applying($0.inverted())} ?? raw
-        guard (190...822).contains(q.x), (13...510).contains(q.y),
-              Illustration.shared.contains(q) else {stroke.clear();return}
+        guard onHead(q), Illustration.shared.contains(q) else {stroke.clear();return}
         let scale=min(bounds.width/(edge?.designSize.width ?? 1220),bounds.height/(edge?.designSize.height ?? 1710))
         let distance=min(52,max(14,(paintedBed == nil ? 1:0.65)*scale*1435*28/242))
         if stroke.move(x:pos.x,time:time,distance:distance) {
@@ -100,7 +128,14 @@ import Combine
         self.pet=pet;self.desktop=desktop
         super.init(frame:.zero)
         wantsLayer=true; layer?.backgroundColor=CGColor.clear
-        wake=pet.changesPublisher.sink { [weak self] in self?.invalidate() }
+        wake=pet.changesPublisher.sink { [weak self] in
+            guard let self else { return }
+            // Blinking or finishing a harmless pose must not cut off a sentence.
+            if !pet.hoverTalk || pet.pass || pet.presenting || !pet.visible || (self.lastSchedule != nil && self.lastSchedule != pet.hoverSchedule) {
+                self.cancelHover()
+            }
+            self.invalidate()
+        }
     }
     required init?(coder:NSCoder){nil}
     deinit{timer?.invalidate()}
@@ -108,10 +143,10 @@ import Combine
         needsDisplay=true;lastLocation = .init(x:-1,y:-1)
         if window?.isVisible == true && !paused { schedule(1.0/40) }
     }
-    func pause(_ flag:Bool) { paused=flag;if flag {stroke.clear();timer?.invalidate();timer=nil} else {invalidate()} }
+    func pause(_ flag:Bool) { paused=flag;if flag {cancelHover();stroke.clear();timer?.invalidate();timer=nil} else {invalidate()} }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window==nil {timer?.invalidate();timer=nil}
+        if window==nil {cancelHover();timer?.invalidate();timer=nil}
         else {schedule(1.0/25)}
     }
     private func schedule(_ delay:Double) {
@@ -132,8 +167,9 @@ import Combine
     }
     var isIdle:Bool { pet.pace != .still && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private func frameTick() {
-        guard let w=window, !paused, w.isVisible, !isHiddenOrHasHiddenAncestor else {schedule(0.55);return}
+        guard let w=window, !paused, w.isVisible, !isHiddenOrHasHiddenAncestor else {cancelHover();schedule(0.55);return}
         if !w.isOnActiveSpace || !w.occlusionState.contains(.visible) {
+            cancelHover()
             schedule(0.55)
             return
         }
@@ -150,10 +186,13 @@ import Combine
         let q=landmark(pos)
         let moved=global != lastLocation
         lastLocation=global
+        let pressed = (moved || bounds.contains(pos)) &&
+            (NSEvent.pressedMouseButtons != 0 || !NSEvent.modifierFlags.intersection([.option,.control]).isEmpty)
         if moved {
-            trace(pos,time:time,pressed:NSEvent.pressedMouseButtons != 0 || !NSEvent.modifierFlags.intersection([.option,.control]).isEmpty,motion:isIdle)
+            trace(pos,time:time,pressed:pressed,motion:isIdle)
+            updateHit(w,at:pos)
         }
-        if moved {updateHit(w,at:pos)}
+        sampleHover(pos, landmark: q, at: time, pressed: pressed, hit: !w.ignoresMouseEvents)
         let delta=max(0.008,min(0.18,time-lastTick));lastTick=time
         var goal=CGPoint.zero
         if pet.track && isIdle && !pet.focus && !down {
