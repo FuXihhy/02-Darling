@@ -416,6 +416,34 @@ struct MotionQA {
             }
             print("Inspected \(extra) extra samples at configured desktop sizes, breath disabled, gaze offset, headset enabled for music.")
         }
+        // Joint equality cannot detect a missing butterfly, music note or
+        // sleep mark. Compare the rendered boundaries as well as the rig.
+        var boundaries=0, worst=0.0
+        func picture(_ pose:PetPose)->Raster {
+            Raster(Illustration.shared.frame(pose:pose,size:CGSize(width:412,height:578),scale:1)!)
+        }
+        for from in Routine.gallery {
+            for to in Routine.gallery where Routine.additions.contains(from) || Routine.additions.contains(to) {
+                autoreleasepool {
+                    var h=PoseHandoff()
+                    let a=h.sample(PetPose(routine:from,phase:0.515,time:1),start:0,animated:true)
+                    let b=h.sample(PetPose(routine:to,time:1.012),start:1.012,animated:true)
+                    let c=h.sample(PetPose(routine:to,phase:0.07/to.duration,time:1.082),start:1.012,animated:true)
+                    let d=h.sample(PetPose(time:1.096),start:1.096,animated:true)
+                    let e=h.sample(PetPose(time:1.171),start:1.096,animated:true)
+                    let f=h.sample(PetPose(routine:from,time:1.185),start:1.185,animated:true)
+                    for (x,y) in [(a,b),(c,d),(e,f)] {
+                        let delta=difference(picture(x),picture(y))
+                        if delta>0.05 {
+                            failures.append("\(from.rawValue) → \(to.rawValue) at \(x.time) jumped by \(number(delta))%")
+                        }
+                        worst=max(worst,delta)
+                        boundaries+=1
+                    }
+                }
+            }
+        }
+        print("Compared \(boundaries) start/stop/restart boundaries at 412 × 578; largest difference \(number(worst))%.")
         try csv.write(to:out.appendingPathComponent("frames.csv"), atomically:true,encoding:.utf8)
         print("Inspected \(totalFrames) rendered samples across \(Routine.gallery.count) routines. Seam, speck, candy and foot measurements are visual review aids.")
         for reason in failures { print("REVIEW \(reason)") }

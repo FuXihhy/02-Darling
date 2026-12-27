@@ -85,7 +85,7 @@ import AppKit
     private func rotate(_ g:CGContext,_ x:CGFloat,_ y:CGFloat,_ angle:CGFloat) {
         g.translateBy(x:x,y:y);g.rotate(by:angle);g.translateBy(x:-x,y:-y)
     }
-    func draw(_ g:CGContext, pose p:PetPose, in bounds:CGRect) {
+    func draw(_ g:CGContext, pose p:PetPose, in bounds:CGRect, joints:Motion?=nil) {
         let s=min(bounds.width/1220,bounds.height/1710)
         g.saveGState()
         defer { g.restoreGState() }
@@ -104,11 +104,37 @@ import AppKit
         }
         g.translateBy(x:bounds.midX-502*s,y:bounds.midY-630*s)
         g.scaleBy(x:s,y:s)
-        let m=Motion(p)
+        let m=joints ?? Motion(p)
         if m.bed==0 {g.concatenate(p.carry.transform)}
         g.interpolationQuality = .medium
         rig.draw(g,pose:p,motion:m) { self.face($0,p,motion:$1) }
-        ornament(g,p)
+        for effect in p.fadingEffects {
+            var old=p
+            old.routine=effect.routine
+            old.phase=effect.phase
+            old.time=effect.time
+            old.patSide=effect.side
+            var effectPose=m
+            effectPose.bed=effect.bed
+            g.saveGState()
+            g.setAlpha(effect.opacity)
+            g.beginTransparencyLayer(auxiliaryInfo:nil)
+            ornament(g,old,effectPose)
+            g.endTransparencyLayer()
+            g.restoreGState()
+        }
+        ornament(g,p,m)
+    }
+    // The long locks cover the candy while peeking. Fade that same foreground
+    // mask as the pilot clears the edge, keeping the underlying rig intact.
+    func departingLock(_ g: CGContext, edge: PeekEdge, amount: Double) {
+        guard amount>0 else {return}
+        g.saveGState()
+        g.setAlpha(amount)
+        g.beginTransparencyLayer(auxiliaryInfo: nil)
+        if edge.side { sideHair(g) } else { hairBehindCandy(g,texture(hypot(g.ctm.a,g.ctm.b)*1478)) }
+        g.endTransparencyLayer()
+        g.restoreGState()
     }
     // Tilting further exposes the candy hand and shoulder in the base pose.
     // Complete the locks below the jaw for a face-only silhouette.
@@ -534,8 +560,16 @@ import AppKit
             brush(start,mid,end,4.5+2.5*pressure,0x642431,min(1,pressure*8))
         }
     }
-    private func ornament(_ g:CGContext,_ p:PetPose) {
+    private func ornament(_ g:CGContext,_ p:PetPose,_ m:Motion) {
         guard let a=p.routine else{return}
+        if a == .sneeze {
+            sneezeBreath(g,p.phase)
+            return
+        }
+        if a == .butterfly {
+            Butterfly.draw(g,phase:p.phase,candy:m.candyCenter,opacity:1)
+            return
+        }
         g.saveGState();defer{g.restoreGState()}
         g.setAlpha(p.intensity)
         let t=p.phase
@@ -557,7 +591,6 @@ import AppKit
             }
         }
         if a == .sleepy || a.isWake {
-            let m=Motion(p)
             let rest=m.sleepy * (a == .sleepy ? p.smooth((t*Nap.duration-2.15)/0.46):1)
             for n in 0...1 {
                 let cycle=(p.time-0.94*Double(n))/4.5
@@ -572,6 +605,31 @@ import AppKit
         if let s=glyph[a] {
             let attr:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:99,weight:.black),.foregroundColor:NSColor(calibratedRed:0.8,green:0.18,blue:0.31,alpha:1),.strokeColor:NSColor.white,.strokeWidth:-4]
             (s as NSString).draw(at:CGPoint(x:855,y:123+sin(t*17)*27),withAttributes:attr)
+        }
+    }
+
+    // Two short, tapered exhalation strokes. They follow the impulse, then
+    // disperse independently of the hand rather than sticking to the face.
+    private func sneezeBreath(_ g: CGContext, _ phase: Double) {
+        for i in 0..<2 {
+            let t=(phase-0.445-0.036*Double(i))/0.19
+            guard t>0 && t<1 else { continue }
+            g.saveGState()
+            let r=1-pow(1-t,2.4)
+            g.translateBy(x:434-303*r,y:559+165*r+Double(i)*41)
+            g.rotate(by:i == 0 ? -0.45:-0.77)
+            g.scaleBy(x:(i == 0 ? 0.84:0.53)*sin(.pi*t),y:0.81*sin(.pi*t))
+            g.setAlpha(min(1,4*t,3.2*(1-t)))
+            g.setFillColor(ink(0xfffcf4))
+            g.setStrokeColor(ink(0xdb6a78))
+            g.setLineWidth(4)
+            g.setLineJoin(.round)
+            g.move(to:CGPoint(x:88,y:1))
+            g.addCurve(to:CGPoint(x:-71,y:-17),control1:CGPoint(x:58,y:7),control2:CGPoint(x:-33,y:-5))
+            g.addCurve(to:CGPoint(x:-63,y:12),control1:CGPoint(x:-97,y:-22),control2:CGPoint(x:-103,y:14))
+            g.addQuadCurve(to:CGPoint(x:88,y:1),control:CGPoint(x:5,y:19))
+            g.drawPath(using:.fillStroke)
+            g.restoreGState()
         }
     }
 }

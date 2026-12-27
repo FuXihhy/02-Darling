@@ -23,7 +23,8 @@ enum NotesScope: String, CaseIterable { case all = "全部", favorites = "收藏
 
 private extension URL {
     var noteLabel: String {
-        isFileURL ? lastPathComponent : absoluteString.removingPercentEncoding ?? absoluteString
+        if self == AntigravityApp.link { return "Antigravity" }
+        return isFileURL ? lastPathComponent : absoluteString.removingPercentEncoding ?? absoluteString
     }
 }
 
@@ -81,13 +82,6 @@ struct NotesFilter: Equatable {
     }
 }
 
-// Use the editor's own window for sheets and shortcuts. A sticky and the
-// dashboard may be displaying the same note at the same time.
-@MainActor private final class PaperWindow: ObservableObject {
-    weak var anchor: NSView?
-    var window: NSWindow? { anchor?.window }
-}
-
 private struct PaperAnchor: NSViewRepresentable {
     let reference: PaperWindow
     var finish: (() -> Void)? = nil
@@ -109,13 +103,20 @@ private struct PaperAnchor: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 let consumed = MainActor.assumeIsolated {
                     guard let self, let finish = self.finish, let window = self.window, e.window === window,
-                          !self.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
-                          let editor = window.firstResponder as? NSTextView, !editor.isFieldEditor,
-                          !editor.hasMarkedText() else { return false }
+                          !self.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil else { return false }
                     let flags = e.modifierFlags.intersection([.command, .control, .option, .shift])
-                    guard (e.keyCode == 53 && flags.isEmpty) ||
-                            ([36, 76].contains(e.keyCode) && flags == .command) else { return false }
-                    if !e.isARepeat { finish() }
+                    let submit = [36, 76].contains(e.keyCode) && flags == .command
+                    guard submit || (e.keyCode == 53 && flags.isEmpty) else { return false }
+                    let pin = submit ? window as? PlannerPinPanel : nil
+                    if let editor = window.firstResponder as? NSTextView {
+                        guard !editor.isFieldEditor else { return false }
+                        // Keep the IME candidate intact. Esc belongs to the IME
+                        // while composing, and the sticky must not be closed.
+                        if editor.hasMarkedText() { return pin != nil }
+                    } else if pin == nil { return false }
+                    if !e.isARepeat {
+                        if let pin { pin.saveAndClose() } else { finish() }
+                    }
                     return true
                 }
                 return consumed ? nil : e
@@ -371,7 +372,9 @@ struct NoteReminderEditor: View {
     let id: UUID
     let close: () -> Void
     @State private var selected: Date
-    @State private var notifyOverride: Bool?
+    @State private var editedOffsets: Set<Int>?
+    @State private var rememberedOffsets: Set<Int> = [0]
+    @State private var clock = Date.now
     @State private var timed = false
     @State private var valid = true
     @State private var confirmRemove = false
@@ -385,7 +388,13 @@ struct NoteReminderEditor: View {
         _selected = State(initialValue: store.linked(id)?.date ?? Date().addingTimeInterval(1800))
     }
 
-    private var notify: Bool { notifyOverride ?? (linked?.offsets.isEmpty != true) }
+    // No local edit yet: follow changes from the calendar or another note window.
+    private var offsets: Set<Int> { editedOffsets ?? linked?.offsets ?? [0] }
+    private var notify: Bool { !offsets.isEmpty }
+    private func selectOffsets(_ next: Set<Int>) {
+        if next.isEmpty && notify { rememberedOffsets = offsets }
+        editedOffsets = next
+    }
     private var allDay: Bool { linked?.allDay == true && !timed }
     private var appointment: Date {
         // An unchanged minute can represent a stored timestamp with seconds.
@@ -395,34 +404,37 @@ struct NoteReminderEditor: View {
         return c.dateInterval(of: .minute, for: selected)?.start ?? selected
     }
     private var draft: PlannerEntry {
-        var event = linked ?? PlannerEntry(title: "", date: appointment)
+        var event = linked ?? PlannerEntry(title: "", date: appointment, noteID: id)
         event.date = appointment
         event.allDay = allDay
-        if notify && event.offsets.isEmpty { event.offsets = [0] }
+        if !completed { event.offsets = offsets }
         return event
     }
     private var completed: Bool {
         guard let event = linked, event.finishedOnce else { return false }
-        return Calendar.current.isDate(event.firstOccurrence(), inSameDayAs: draft.firstOccurrence())
+        return Calendar.current.isDate(event.firstOccurrence(), inSameDayAs: appointment)
     }
-    private var reminderLabel: String {
-        guard notify else { return "不提醒" }
-        let offsets = linked?.offsets ?? []
-        if offsets.count > 1 { return "已设 \(offsets.count) 个提醒" }
-        switch offsets.first {
-        case 1440: return allDay ? "前一天 09:00 提醒" : "提前一天提醒"
-        case 0, nil: return allDay ? "当天 09:00 提醒" : "准时提醒"
-        case .some(let minutes): return "提前 \(minutes) 分钟提醒"
-        }
+    private var plan: CalendarDraft {
+        CalendarDraft(draft, original: linked, now: clock)
     }
-    private var pastAlert: Bool {
-        guard notify, !completed else { return false }
-        let event = draft
-        return event.cycle == .once && event.expiredOffsets(at: .now) == event.offsets
+    private var pastAlert: Bool { notify && !completed && plan.entry.offsets.isEmpty }
+    private var canSave: Bool { (valid || allDay) && !pastAlert && !needsTitle && !store.blocked }
+    private func save() {
+        guard canSave else { return }
+        let old = linked
+        let now = Date.now
+        let fresh = CalendarDraft(draft, original: old, now: now)
+        // A reminder may just have expired while the popover was open.
+        guard fresh.entry.offsets == plan.entry.offsets else { clock = now; return }
+        store.schedule(id, for: fresh.entry.date, offsets: completed ? nil : fresh.entry.offsets,
+                       allDay: allDay, now: now)
+        store.selectedDay = store.linked(id)?.selection(afterEditing: old, from: store.selectedDay) ?? selected
+        close()
     }
 
     var body: some View {
-        VStack(spacing: 9) {
+        let plan = self.plan
+        VStack(spacing: 7) {
             HStack {
                 Label(linked == nil ? "关联日历" : "编辑日程", systemImage: "calendar").font(.headline)
                 Spacer()
@@ -437,7 +449,7 @@ struct NoteReminderEditor: View {
             if needsTitle {
                 Text("请先在备忘中写下标题。").font(.callout).foregroundStyle(PlannerTheme.red)
             }
-            PlannerDateChooser(selection: $selected)
+            PlannerDateChooser(selection: $selected, compact: true)
             Divider()
             if linked?.allDay == true {
                 Toggle("全天", isOn: Binding(get: { allDay }, set: { timed = !$0 }))
@@ -451,16 +463,28 @@ struct NoteReminderEditor: View {
                     }
                     Spacer()
                 } else {
-                    Label(reminderLabel, systemImage: notify ? "bell.fill" : "bell")
+                    Label(notify ? "提前提醒" : "不提醒", systemImage: notify ? "bell.fill" : "bell")
                         .foregroundStyle(notify ? PlannerTheme.red : .secondary)
+                    Text(allDay ? "按 09:00 计算" : offsets.count > 1 ? "已选 \(offsets.count) 项" : "可多选")
+                        .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Toggle("启用提醒", isOn: Binding(get: { notify }, set: { notifyOverride = $0 }))
+                    PlannerCustomReminderButton(selection: Binding(get: { offsets }, set: { selectOffsets($0) })) {
+                        plan.elapsed($0, at: clock)
+                    }
+                    Toggle("启用提醒", isOn: Binding(get: { notify }, set: { selectOffsets($0 ? rememberedOffsets : []) }))
                         .toggleStyle(.switch).controlSize(.small).labelsHidden()
                         .accessibilityIdentifier("note.reminder.enabled")
                 }
             }.frame(height: 24)
+            if !completed {
+                PlannerReminderChoices(selection: Binding(get: { offsets }, set: { selectOffsets($0) })) {
+                    plan.elapsed($0, at: clock)
+                }
+            }
             if (valid || allDay) && pastAlert {
-                Text("提醒时间已过，请改到将来或关闭提醒仅作记录。").font(.caption).foregroundStyle(.orange)
+                Text("提醒时间已过，请改选时间或关闭提醒。").font(.caption).foregroundStyle(.orange)
+            } else if !completed && !plan.expired.isEmpty && !plan.preservesSchedule && draft.cycle == .once {
+                Text("划线的提醒时间已过，只保存其余提醒。").font(.caption).foregroundStyle(.secondary)
             } else if !completed, linked?.finishedOnce == true {
                 Text("改期后，这项日程将恢复为未完成。").font(.caption).foregroundStyle(.secondary)
             } else if let existing = linked, existing.cycle != .once {
@@ -483,16 +507,11 @@ struct NoteReminderEditor: View {
                 }
                 Spacer()
                 Button("取消", action: close).keyboardShortcut(.cancelAction)
-                Button("保存") {
-                    guard valid || allDay, !pastAlert, !needsTitle else { return }
-                    let old = linked
-                    store.schedule(id, for: appointment, notify: completed ? nil : notifyOverride, allDay: allDay)
-                    store.selectedDay = store.linked(id)?.selection(afterEditing: old, from: store.selectedDay) ?? selected
-                    close()
-                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled((!valid && !allDay) || pastAlert || needsTitle)
+                Button("保存", action: save).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction).disabled(!canSave)
             }
         }.buttonStyle(.bordered).tint(PlannerTheme.red).frame(width: 282).padding(14)
+            .plannerReminderClock($clock)
     }
 }
 
@@ -509,7 +528,7 @@ struct PlannerPaper: View {
     @State private var beforeErasing: String?
     var willEdit: ((PlannerNote) -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
-    @FocusState private var writing: Bool
+    @State private var writing = false
     @State private var showAlertDate = false
     @State private var motifs = false
     @State private var attach = false
@@ -541,7 +560,7 @@ struct PlannerPaper: View {
     }
 
     private func finishWriting() {
-        writing = false
+        parent.endEditing()
         beforeErasing = nil
         if store.requestClearIfNeeded(id) { return }
         guard store.note(id) == nil else { return }
@@ -550,9 +569,13 @@ struct PlannerPaper: View {
     }
 
     private func endIfEmpty() {
-        guard store.pendingText(id) != nil else { return }
+        // A second copy of this page can disappear while the user is
+        // replacing text on the other one. Only the erasing window can ask.
+        guard let window = parent.window, store.pendingClear(id, belongsTo: window) else { return }
         let target = id
-        DispatchQueue.main.async { store.requestClearIfNeeded(target) }
+        DispatchQueue.main.async {
+            if store.pendingClear(target, belongsTo: window) { store.requestClearIfNeeded(target) }
+        }
     }
     private func edit(_ action: (inout PlannerNote) -> Void) {
         if let draft, var note = current, store.note(id) == nil {
@@ -655,10 +678,8 @@ struct PlannerPaper: View {
                         Text(store.note(id) != nil ? "写点什么…" : "点击这里，写下你的想法…")
                             .foregroundStyle(.secondary).padding(.horizontal, 5).padding(.top, 2).allowsHitTesting(false)
                     }
-                    TextEditor(text: binding)
-                        .scrollContentBackground(.hidden)
-                        .focused($writing)
-                        .accessibilityLabel("备忘内容")
+                    NoteTextEditor(text: binding, paper: parent, fontSize: floating ? 15 : 16,
+                                   writing: $writing, spellCheck: $store.notesSpellCheck)
                 }.font(.system(size: floating ? 15 : 16))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(alignment: .bottomTrailing) {
@@ -671,7 +692,27 @@ struct PlannerPaper: View {
                                 .position(x: size.size.width - side * 0.56, y: size.size.height - side * 0.6)
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
-                if floating { PlannerStatus(store: store) }
+                if floating {
+                    // Keep the last line readable even when an attachment,
+                    // reminder and a failed save share the smallest panel.
+                    HStack(spacing: 5) {
+                        if let error = store.storageError {
+                            Button { store.flush() } label: {
+                                Label(store.blocked ? "无法保存" : "保存失败 · 重试",
+                                      systemImage: "exclamationmark.triangle.fill")
+                            }.foregroundStyle(accent).help(error).disabled(store.blocked)
+                        } else if let message = store.message {
+                            Button { store.message = nil } label: {
+                                Label(message, systemImage: "xmark.circle")
+                            }.help(message)
+                        }
+                        Spacer(minLength: 0)
+                        Text("⌘ Return 保存并关闭")
+                            .foregroundStyle(.secondary.opacity(0.82)).fixedSize()
+                            .accessibilityIdentifier("sticky.saveAndCloseHint")
+                            .allowsHitTesting(false)
+                    }.buttonStyle(.plain).font(.system(size: 11)).lineLimit(1)
+                }
                 if let link = item.link {
                     HStack {
                         Button {
@@ -748,7 +789,7 @@ struct PlannerPaper: View {
             .background {
                 // Extend the writing target through the blank paper margins
                 // while letting the text view own insertion and text selection.
-                Button { writing = true } label: {
+                Button { parent.focusEditor() } label: {
                     style.paper(scheme).contentShape(Rectangle())
                 }.buttonStyle(.plain).focusable(false).accessibilityHidden(true)
             }
@@ -765,7 +806,7 @@ struct PlannerPaper: View {
             }
             .onDisappear { endIfEmpty() }
             .onChange(of: autoFocus, initial: true) { _, start in
-                if start { DispatchQueue.main.async { writing = true } }
+                if start { DispatchQueue.main.async { parent.focusEditor() } }
             }
         }
     }

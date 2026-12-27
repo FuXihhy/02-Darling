@@ -55,6 +55,77 @@ struct HoverLine: Equatable {
     let symbol: String
     let text: String
     var detail: String? = nil
+    var calendarDay: Date?
+    var opensWork = false
+    var workID: String?
+    var workSource: DarlingJobSource?
+    var hasLink: Bool { calendarDay != nil || opensWork }
+}
+
+/// Only the visible part of a gesture should carry the punchline. A peeking
+/// face has no hands, and a focused user gets a quieter set of replies.
+struct InteractionDialogue {
+    struct Reply {
+        let action: Routine
+        let line: HoverLine
+    }
+    static let face: Set<Routine> = [.wink, .pat, .pout, .shy]
+    static let quiet: Set<Routine> = [.wink, .pat, .shy, .nod, .tilt]
+    static let scripts: [(Routine, [String])] = [
+        (.wink, ["看见啦，Darling。", "刚才那下，只给你看哦。", "眨一下眼，算我们说好了。"]),
+        (.pat, ["再摸一会儿，好不好？", "嗯……就是这里。", "今天的摸摸头，收到了。"]),
+        (.pout, ["哼，终于想起我啦？", "不许偷偷拿走我的糖。", "哄一下我就好啦。"]),
+        (.shy, ["你这么看着我，我会脸红的。", "别笑嘛，Darling。", "靠这么近，犯规哦。"]),
+        (.nod, ["嗯嗯，我听到啦。", "好呀，都听你的。", "说好了哦，不许反悔。"]),
+        (.tilt, ["嗯？你在叫我吗？", "再说一遍嘛，我在听。", "今天有什么小秘密？"]),
+        (.taste, ["最后一颗，分你一半。", "唔，今天是薄荷味。", "尝一口吗，Darling？"]),
+        (.sweet, ["猜猜看，能转几圈？", "看好啦，糖果魔术！", "糖也会跳舞哦。"]),
+        (.tiptoe, ["你在看什么呀？", "让我也看一眼嘛。", "再高一点就能看见啦。"]),
+        (.butterfly, ["嘘，蝴蝶也想尝尝糖呢。", "快看，来了位小客人。", "别动，它要落下来了。"]),
+        (.hop, ["看！差一点就够到云了。", "这次跳得够高吧？", "一、二，跳！"]),
+        (.cheer, ["耶！给你一颗小星星。", "今天也给你加油！", "最棒的搭档，举手！"]),
+        (.sneeze, ["啊嚏！你又想我啦？", "是谁在偷偷念叨我？", "唔……鼻子好痒。"])
+    ]
+    private var recent: [Routine] = []
+    private var lastText: [Routine: String] = [:]
+    static func line(for action: Routine, text: String) -> HoverLine {
+        let symbol: String
+        switch action {
+        case .pat: symbol = "heart.fill"
+        case .butterfly: symbol = "butterfly"
+        default: symbol = action.icon
+        }
+        return .init(symbol: symbol, text: text)
+    }
+    mutating func next(mood: PetMood.Feeling, edge: PeekEdge?, focusing: Bool) -> Reply {
+        let available = Self.scripts.filter { action, _ in
+            (edge == nil || Self.face.contains(action)) && (!focusing || Self.quiet.contains(action))
+        }
+        // Even focused + peeking has three options, so a third tap still varies.
+        let pool = available.filter { !recent.contains($0.0) }
+        let (action, choices) = (pool + pool.filter { mood.favorites.contains($0.0) }).randomElement()!
+        var lines = choices
+        switch (mood, action) {
+        case (.drowsy, .nod): lines.insert("嗯……我还醒着呢。", at: 0)
+        case (.drowsy, .shy): lines.insert("差点就梦见你了。", at: 0)
+        case (.affectionate, .pat): lines.insert("想赖在你身边，再一会儿。", at: 0)
+        case (.happy, .wink): lines.insert("又见面啦，Darling！", at: 0)
+        default: break
+        }
+        if focusing {
+            switch action {
+            case .wink: lines = ["嘘，这是我们的暗号。", "看见你啦，继续吧。"]
+            case .pat: lines = ["摸一下，就陪你安静坐好。", "嗯，手借我枕一会儿。"]
+            case .shy: lines = ["偷偷看你一眼就好。", "我就在这里陪你。"]
+            case .nod: lines = ["嗯，我会轻轻的。", "慢慢来，我等你。"]
+            default: lines = ["我在听，小声说就好。", "要我陪你想一想吗？"]
+            }
+        }
+        let text = lines.filter { $0 != lastText[action] }.randomElement()!
+        recent = [action] + recent.prefix(1)
+        lastText[action] = text
+        return Reply(action: action, line: Self.line(for: action, text: text))
+    }
 }
 
 struct HoverConversation {
@@ -92,10 +163,10 @@ struct HoverConversation {
                     let title = event.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                     if !title.isEmpty {
                         let short = String(title.prefix(14)) + (title.count > 14 ? "…" : "")
-                        return HoverLine(symbol: "calendar", text: clock + "，记得哦", detail: short)
+                        return HoverLine(symbol: "calendar", text: clock + "，记得哦", detail: short, calendarDay: date)
                     }
                 }
-                return HoverLine(symbol: "calendar", text: clock + " 有安排哦。")
+                return HoverLine(symbol: "calendar", text: clock + " 有安排哦。", calendarDay: date)
             }
         }
 

@@ -316,9 +316,12 @@ import AppKit
     precondition(pixels(idle(0,false),0) == pixels(idle(PetPose.period*0.43,false),0))
     print("PASS idle inhale and exhale differ, feet identical, seamless cycle and no movement with breathing off")
     // Check each interruption twice. The second should start at the current
-    // blended configuration, even if the first 185 ms are not complete.
+    // blended configuration, even when the first return is not complete.
     func samePose(_ a:Motion,_ b:Motion) {
         let values:[Double]=[a.left.lift-b.left.lift,a.right.lift-b.right.lift,
+            a.hipsX-b.hipsX,a.hipsY-b.hipsY,a.roll-b.roll,a.cover-b.cover,
+            a.leftArm-b.leftArm,a.leftElbow-b.leftElbow,a.rightArm-b.rightArm,a.wrist-b.wrist,
+            a.hair-b.hair,a.fond-b.fond,a.look.x-b.look.x,a.look.y-b.look.y,
             a.left.forward-b.left.forward,a.right.forward-b.right.forward,a.heading-b.heading,
             a.left.bearing-b.left.bearing,a.right.bearing-b.right.bearing,
             a.left.travel-b.left.travel,a.right.travel-b.right.travel,
@@ -367,12 +370,81 @@ import AppKit
                 let stop=handoff.sample(PetPose(time:2.105),start:2.105,animated:true)
                 samePose(Motion(part),Motion(stop))
             }
-            let idle=handoff.sample(PetPose(time:2.31),start:2.105,animated:true)
+            let idle=handoff.sample(PetPose(time:2.475),start:2.105,animated:true)
             precondition(!handoff.isSettling && idle.leaving == nil)
-            samePose(Motion(idle),Motion(PetPose(time:2.31)))
+            samePose(Motion(idle),Motion(PetPose(time:2.475)))
         }
     }
     print("PASS",Routine.gallery.count,"actions × stop, restart and switch, including a second interruption and full recovery")
+    var pairs=0
+    for action in Routine.gallery {
+        for next in Routine.gallery {
+            var handoff=PoseHandoff()
+            let origin=handoff.sample(PetPose(routine:action,phase:0.49,time:3),start:0,animated:true)
+            let first=handoff.sample(PetPose(routine:next,time:3.01),start:3.01,animated:true)
+            samePose(Motion(origin),Motion(first))
+            let mixed=handoff.sample(PetPose(routine:next,phase:0.08/next.duration,time:3.09),start:3.01,animated:true)
+            let stop=handoff.sample(PetPose(time:3.10),start:3.10,animated:true)
+            samePose(Motion(mixed),Motion(stop))
+            let lowering=handoff.sample(PetPose(time:3.15),start:3.10,animated:true)
+            let restart=handoff.sample(PetPose(routine:next,time:3.16),start:3.16,animated:true)
+            samePose(Motion(lowering),Motion(restart))
+            let final=handoff.sample(PetPose(routine:next,phase:0.37/next.duration,time:3.53),start:3.16,animated:true)
+            precondition(!handoff.isSettling && final.leaving == nil && final.fadingEffects.isEmpty)
+            pairs+=1
+        }
+    }
+    print("PASS",pairs,"ordered transitions, each with a stop and restart during recovery")
+    for action:Routine in [.ask,.busy,.upset,.land] {
+        var handoff=PoseHandoff()
+        let a=handoff.sample(PetPose(routine:action,phase:0.4,time:1),start:0,animated:true)
+        let b=handoff.sample(PetPose(routine:.taste,time:1.01),start:1.01,animated:true)
+        samePose(Motion(a),Motion(b))
+    }
+    // Objectives in drawing space. Include live breathing and nonzero gaze
+    // so these do not just prove alignment in the neutral pose.
+    for i in 0...600 {
+        let t=Double(i)/600
+        func daily(_ a:Routine)->Motion {
+            Motion(PetPose(routine:a,phase:t,time:1.2+t*a.duration,glance:.init(x:cos(t*4),y:sin(t*9))))
+        }
+        if (0.40...0.54).contains(t) {
+            let m=daily(.taste)
+            precondition(length(m.candyCenter,CGPoint(x:570,y:534).applying(m.skull))<0.001)
+        }
+        if (0.48...0.66).contains(t) {
+            let m=daily(.butterfly)
+            let perch=Butterfly.position(phase:t,candy:m.candyCenter)
+            precondition(length(perch,CGPoint(x:m.candyCenter.x,y:m.candyCenter.y-65))<0.001)
+            precondition(m.look.x>0.9)
+        }
+        let m=daily(.tiptoe)
+        for (f,top,ball) in [(m.left,CGPoint(x:402,y:1232),CGPoint(x:430,y:1443)),
+                             (m.right,CGPoint(x:635,y:1236),CGPoint(x:578,y:1444))] {
+            let axis=CGAffineTransform(translationX:top.x+f.travel,y:top.y-f.lift)
+                    .rotated(by:f.toe).translatedBy(x:-top.x,y:-top.y)
+            precondition(length(ball.applying(axis),ball)<0.001)
+            if (0.31...0.68).contains(t) {precondition(abs(f.toe)>0.155 && m.hipsY < -23)}
+        }
+        if (0.445...0.555).contains(t) {
+            let s=daily(.sneeze)
+            precondition(s.lids==1 && s.cover==1 && s.leftArm < -1.76)
+        }
+    }
+    for action:Routine in [.butterfly,.sneeze,.cheer,.pat,.stars,.music,.shy,.sleepy] {
+        var h=PoseHandoff()
+        _=h.sample(PetPose(routine:action,phase:0.5,time:2),start:0,animated:true)
+        var opacity=1.0
+        for i in 0...23 {
+            let p=h.sample(PetPose(time:2.01+Double(i)/60),start:2.01,animated:true)
+            let weight=p.fadingEffects.first?.opacity ?? 0
+            precondition(weight<=opacity && opacity-weight<0.16)
+            if i==0 {precondition(weight==1)}
+            opacity=weight
+        }
+        precondition(opacity==0 && !h.isSettling)
+    }
+    print("PASS candy-to-lip contact, toe support, raised sleeve, butterfly landing and eight effect fades")
     checkRunningFeet()
     let viewport=CGRect(x:0,y:0,width:244,height:342)
     for action:Routine in [.sweet,.sleepy,.run,.runLeft,.hop,.cheer] {

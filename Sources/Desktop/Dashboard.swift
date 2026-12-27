@@ -15,6 +15,7 @@ final class Navigation:ObservableObject {
     @Published var sound=false
     @Published var timer=false
     var reset:(()->Void)?
+    var setVisible:((Bool)->Void)?
     var close:(()->Void)?
 }
 private let red02=Color(red:0.77,green:0.207,blue:0.281)
@@ -26,6 +27,7 @@ struct DarlingHome:View {
     let planner:PlannerStore
     let jobs:JobStore
     let ambient:AmbientStore
+    let companion:LocalCompanion
     @Environment(\.colorScheme) var scheme
     private var dark:Bool { scheme == .dark }
     var body:some View {
@@ -57,7 +59,7 @@ struct DarlingHome:View {
                 case .planner: PlannerCalendarView(store:planner)
                 case .jobs: JobsView(store:jobs)
                 case .notes: PlannerNotesView(store:planner)
-                case .prefs: PrefsPage(pet:pet,nav:nav,jobs:jobs,planner:planner)
+                case .prefs: PrefsPage(pet:pet,nav:nav,jobs:jobs,planner:planner,companion:companion)
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(dark ? Color(red:0.112,green:0.105,blue:0.126):Color(red:0.998,green:0.994,blue:0.987))
         }.tint(red02).frame(minWidth:850,minHeight:565)
@@ -104,7 +106,10 @@ private struct PetRoom:View {
                 Spacer()
                 Button {nav.reset?()} label:{Label("找回桌宠",systemImage:"scope")}
                     .help("移到主屏幕右下角并关闭鼠标穿透")
-                Toggle("显示桌宠",isOn:$pet.visible).toggleStyle(.switch).controlSize(.small).padding(.leading,6)
+                Toggle(pet.visible ? "显示桌宠":"召回02",isOn:Binding(get:{pet.visible},set:{ value in
+                    if let setVisible=nav.setVisible {setVisible(value)} else {pet.visible=value}
+                })).toggleStyle(.switch).controlSize(.small).padding(.leading,6)
+                    .help(pet.visible ? "隐藏02":"召回02，回到上次的位置")
             }
             HStack(spacing:23) {
                 VStack(spacing:14) {
@@ -187,12 +192,31 @@ private struct WindowScene:View {
         }
     }
 }
+private struct ButterflyMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height) / 16
+        var shape = Path()
+        for side: CGFloat in [-1, 1] {
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: rect.midX + side * scale * x, y: rect.midY + scale * y)
+            }
+            shape.move(to: point(0, 0.5))
+            shape.addCurve(to: point(7, -5), control1: point(1.6, -2.6), control2: point(6.4, -7.2))
+            shape.addCurve(to: point(4, 1), control1: point(7.6, -2), control2: point(6.8, 0.7))
+            shape.addCurve(to: point(0, 1.6), control1: point(8.7, 4.9), control2: point(1.8, 8.9))
+            shape.move(to: point(0, 0.5))
+            shape.addQuadCurve(to: point(1.6, -4.3), control: point(0, -2.7))
+        }
+        return shape
+    }
+}
+
 private struct Gallery:View {
     @ObservedObject var pet:PetControls
     @State private var hovering:Routine?
     private var routines:[Routine]{Routine.gallery.filter{!pet.showFavorites || pet.favorites.contains($0)}}
     var body:some View {
-        VStack(alignment:.leading,spacing:12){
+        VStack(alignment:.leading,spacing:8){
             HStack {
                 Text("动作图鉴").font(.system(size:17,weight:.semibold))
                 Spacer()
@@ -207,36 +231,21 @@ private struct Gallery:View {
                     Button("查看全部动作"){pet.showFavorites=false}
                 }.frame(maxWidth:.infinity,maxHeight:.infinity).foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns:[.init(.flexible()),.init(.flexible())],spacing:8) {
-                    ForEach(routines) { a in
-                        HStack(spacing:0) {
-                            Button {pet.play(a)} label:{
-                                HStack(spacing:7) {
-                                    Image(systemName:a.icon).scaleEffect(x:a == .runLeft ? -1:1,y:1).frame(width:19).foregroundStyle(red02)
-                                    Text(a.rawValue).font(.system(size:13,weight:.medium))
-                                    Spacer(minLength:0)
-                                }.padding(.leading,11).frame(height:36).contentShape(Rectangle())
-                            }
-                            .help(a == .sleepy ? Text("每次有 2/3 的机会侧躺，1/3 站着睡。安睡约 31 秒，摸摸头可叫醒她") : Text("播放\(a.rawValue) · \(a.duration, specifier: "%.1f") 秒"))
-                            Button {if pet.favorites.contains(a){pet.favorites.remove(a)}else{pet.favorites.insert(a)}} label:{
-                                Image(systemName:pet.favorites.contains(a) ? "heart.fill":"heart")
-                                    .foregroundStyle(pet.favorites.contains(a) ? red02:Color.secondary.opacity(0.55))
-                                    .font(.system(size:11)).frame(width:29,height:36).contentShape(Rectangle())
-                            }.accessibilityLabel("收藏"+a.rawValue)
-                        }.buttonStyle(.plain).background(pet.now==a ? red02.opacity(0.14):Color.primary.opacity(hovering==a ? 0.09:0.042),in:RoundedRectangle(cornerRadius:10))
-                        .overlay(alignment:.bottom) {
-                            if pet.now==a {
-                                TimelineView(.periodic(from:.now,by:1.0/24)) { _ in
-                                    let phase=min(1,max(0,(ProcessInfo.processInfo.systemUptime-pet.start)/a.duration))
-                                    GeometryReader { proxy in
-                                        Capsule().fill(red02.opacity(0.75)).frame(width:proxy.size.width*phase)
-                                    }.frame(height:2).padding(.horizontal,10)
-                                }.allowsHitTesting(false).accessibilityHidden(true)
+                let items = routines
+                // Share the available height across rows before giving any
+                // extra space to the gap below playback controls.
+                Grid(horizontalSpacing:8, verticalSpacing:5) {
+                    ForEach(0..<((items.count + 1) / 2), id: \.self) { row in
+                        GridRow {
+                            cell(items[2 * row])
+                            if 2 * row + 1 < items.count {
+                                cell(items[2 * row + 1])
+                            } else {
+                                Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                             }
                         }
-                        .onHover {hovering = $0 ? a:nil}
                     }
-                }
+                }.layoutPriority(1)
             }
             HStack {
                 Button {if pet.playlist {pet.play(nil)}else{pet.playAll()}} label:{
@@ -253,8 +262,43 @@ private struct Gallery:View {
                 Spacer()
                 Toggle("待机呼吸",isOn:$pet.breathing)
             }.toggleStyle(.switch).controlSize(.small)
-            Text("右键打开主界面，双击写便签。停在头顶听她说话，左右轻扫摸摸头。\n在桌宠上捏合或按住 ⌥ 滚动，可调整大小。").font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text("右键展开圆环，双击写便签。\n停在头顶听她说话，左右轻扫摸摸头。\n在桌宠上捏合或按住 ⌥ 滚动，可调整大小。").font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }
+    }
+    private func cell(_ a: Routine) -> some View {
+        HStack(spacing:0) {
+            Button {pet.play(a)} label:{
+                HStack(spacing:7) {
+                    Group {
+                        if a == .butterfly {
+                            ButterflyMark().stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+                                .frame(width: 15, height: 15)
+                        } else {
+                            Image(systemName:a.icon).scaleEffect(x:a == .runLeft ? -1:1,y:1)
+                        }
+                    }.frame(width:19).foregroundStyle(red02)
+                    Text(a.rawValue).font(.system(size:13,weight:.medium))
+                    Spacer(minLength:0)
+                }.padding(.leading,11).frame(minHeight:26,idealHeight:36,maxHeight:36).contentShape(Rectangle())
+            }
+            .help(a == .sleepy ? Text("每次有 2/3 的机会侧躺，1/3 站着睡。安睡约 31 秒，摸摸头可叫醒她") : Text("播放\(a.rawValue) · \(a.duration, specifier: "%.1f") 秒"))
+            Button {if pet.favorites.contains(a){pet.favorites.remove(a)}else{pet.favorites.insert(a)}} label:{
+                Image(systemName:pet.favorites.contains(a) ? "heart.fill":"heart")
+                    .foregroundStyle(pet.favorites.contains(a) ? red02:Color.secondary.opacity(0.55))
+                    .font(.system(size:11)).frame(width:29).frame(minHeight:26,idealHeight:36,maxHeight:36).contentShape(Rectangle())
+            }.accessibilityLabel("收藏"+a.rawValue)
+        }.buttonStyle(.plain).background(pet.now==a ? red02.opacity(0.14):Color.primary.opacity(hovering==a ? 0.09:0.042),in:RoundedRectangle(cornerRadius:10))
+        .overlay(alignment:.bottom) {
+            if pet.now==a {
+                TimelineView(.periodic(from:.now,by:1.0/24)) { _ in
+                    let phase=min(1,max(0,(ProcessInfo.processInfo.systemUptime-pet.start)/a.duration))
+                    GeometryReader { proxy in
+                        Capsule().fill(red02.opacity(0.75)).frame(width:proxy.size.width*phase)
+                    }.frame(height:2).padding(.horizontal,10)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .onHover {hovering = $0 ? a:nil}
     }
 }
 private struct PrefsPage:View {
@@ -262,24 +306,25 @@ private struct PrefsPage:View {
     let nav:Navigation
     @ObservedObject var jobs: JobStore
     @ObservedObject var planner:PlannerStore
+    let companion:LocalCompanion
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
             Text("设置").font(.title.bold()).padding(.horizontal,24).padding(.top,22)
             Form {
-                Section("启动与提醒") {
-                    LoginItemSetting()
-                }
-                Section("悬停说话") {
-                    Toggle("停在头顶时，02 会和你说话", isOn: $pet.hoverTalk)
-                    Picker("提到日程时", selection: $pet.hoverSchedule) {
-                        ForEach(HoverSchedule.allCases, id: \.self) { option in
-                            Text(option.rawValue).tag(option)
-                        }
-                    }.disabled(!pet.hoverTalk)
-                    Text("用文字打招呼，偶尔提起未来两小时内的日程。已关闭提醒的日程不会提及。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                CompanionSettings(companion:companion, pet:pet, jobs:jobs)
                 Section("桌面") {
+                    Toggle(isOn:$pet.showMenuBarIcon) {
+                        VStack(alignment:.leading,spacing:4) {
+                            HStack(spacing:7) {
+                                Text("在菜单栏显示图标")
+                                Image(nsImage:DarlingApp.menuIcon()).foregroundStyle(.secondary).accessibilityHidden(true)
+                            }
+                            Text("关闭后，重新打开 02 · Darling 也能召回 02 或恢复交互。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityLabel("在菜单栏显示图标")
+                    OrbitSettings(pet:pet)
                     Toggle("桌宠置顶",isOn:$pet.inFront)
                     Text("只影响 02 和她的气泡。展开的「02の仕事」单独置顶，主窗口与桌面便签保持普通层级。").font(.caption).foregroundStyle(.secondary)
                     Toggle("待机呼吸",isOn:$pet.breathing)
@@ -290,7 +335,7 @@ private struct PrefsPage:View {
                     Text("按住拖近边缘就会探头，往回拉可直接恢复全身。").font(.caption).foregroundStyle(.secondary)
                     Toggle("全屏时隐藏桌宠",isOn:$pet.hideFullScreen)
                     Toggle("鼠标穿透",isOn:$pet.pass)
-                    Text("穿透时可从菜单栏恢复交互。").font(.caption).foregroundStyle(.secondary)
+                    Text("穿透后，重新打开应用并点「找回桌宠」即可恢复交互。").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Text("自然待机动作间隔")
                         Slider(value:$pet.extraDelay,in:15...180,step:5)
@@ -298,28 +343,40 @@ private struct PrefsPage:View {
                     }
                     Button("找回桌宠并恢复交互"){nav.reset?()}
                 }
+                Section("启动与提醒") {
+                    LoginItemSetting()
+                }
                 Section("备忘录") {
+                    Toggle("拼写检查", isOn: $planner.notesSpellCheck)
+                        .accessibilityIdentifier("settings.notes.spellCheck")
+                    Text("在备忘录和桌面便签中用下划线标出可能拼错的词，右键可查看建议。使用 macOS 拼写词典，不会自动改字。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Toggle("删除或清空备忘前询问", isOn: $planner.askBeforeDeletingNotes)
-                    Text("编辑时用 Esc 或 ⌘↩ 结束输入。误删后可在备忘录中按 ⌥⌘Z 撤销。")
+                    Text("桌面便签按 ⌘ Return 保存并关闭。工作台中按 Esc 或 ⌘ Return 结束编辑，误删后按 ⌥⌘Z 撤销。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("连接") {
                     Toggle("本机 Codex 项目动态",isOn:$jobs.enabled)
-                    Text("只读本机索引，记住上次的连接选择。对话名、项目名和弹幕浮窗默认显示，可在项目动态中调整。").font(.callout).foregroundStyle(.secondary)
+                    Toggle("本机 Antigravity 项目动态",isOn:$jobs.antigravityEnabled)
+                    Text("两个来源可同时开启。Codex 还会在本机活动记录中匹配提问和回复标记，用于待答计数。不会保存或转发问答正文。名称与弹幕浮窗可在「项目动态」关闭。").font(.caption).foregroundStyle(.secondary)
                     #if DRAFT
                     ScheduleDraftButton(planner:planner)
                     #endif
                 }
                 Section("隐私与显示") {
                     Toggle("演示隐藏",isOn:$pet.presenting)
-                    Text("隐藏桌宠、项目浮窗和桌面便签，暂停声音。可在菜单栏恢复显示。").font(.caption).foregroundStyle(.secondary)
+                    Text("隐藏桌宠、项目浮窗和桌面便签，暂停声音。可在工作台左下角结束演示隐藏。").font(.caption).foregroundStyle(.secondary)
                     Button("打开本地数据文件夹") {
                         if let dir=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first {
                             NSWorkspace.shared.open(dir.appendingPathComponent("02-Darling"))
                         }
                     }
                 }
-                Text("Darling   /   CODE:002     ·     0.1.0   预览版").font(.footnote).foregroundStyle(.secondary)
+                HStack {
+                    Text("Darling   /   CODE:002     ·     0.1.0   预览版").font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("退出 02 · Darling") { NSApp.terminate(nil) }
+                }
             }.formStyle(.grouped)
         }
     }

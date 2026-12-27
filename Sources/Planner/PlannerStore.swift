@@ -7,6 +7,7 @@ enum PlannerLink {
     static func url(_ input: String) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let link = URL(string: text) else { return nil }
+        if text == AntigravityApp.link.absoluteString { return AntigravityApp.link }
         if link.isFileURL { return link.path.hasPrefix("/") ? link : nil }
         let invalid = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
         guard ["https", "http", "codex"].contains(link.scheme?.lowercased() ?? ""),
@@ -146,6 +147,8 @@ final class PlannerStore: ObservableObject {
     private var saveWork: DispatchWorkItem?
     private var timer: Timer?
     var onShowCalendar: (() -> Void)?
+    var onCompletion: ((PlannerEntry, Date) -> Void)?
+    var afterReminderCheck: ((Date, Bool) -> Void)?
     var onShowNotes: (() -> Void)?
     var panels: [UUID: PlannerPinPanel] = [:]
     // At most one empty sticky. Window moves, styling and uncommitted IME
@@ -180,6 +183,9 @@ final class PlannerStore: ObservableObject {
     @Published private var removed: [RemovedNote] = []
     var lastRemovedNote: PlannerNote? { removed.last?.item }
     private let preferences: UserDefaults
+    @Published var notesSpellCheck: Bool {
+        didSet { preferences.set(notesSpellCheck, forKey: "notes.spellCheck") }
+    }
     @Published var askBeforeDeletingNotes: Bool {
         didSet { preferences.set(!askBeforeDeletingNotes, forKey: "notes.skipDeleteConfirmation") }
     }
@@ -187,6 +193,10 @@ final class PlannerStore: ObservableObject {
     private var confirming: UUID?
 
     func pendingText(_ id: UUID) -> String? { cleared[id]?.whitespace }
+
+    func pendingClear(_ id: UUID, belongsTo window: NSWindow) -> Bool {
+        cleared[id]?.window === window
+    }
 
     func stageBlank(_ id: UUID, whitespace: String, restore: String, in window: NSWindow?) {
         guard !blocked, let item = note(id), item.hasTitle, item.link == nil else { return }
@@ -303,6 +313,7 @@ final class PlannerStore: ObservableObject {
 
     init(directory: URL, preferences: UserDefaults = .standard) {
         self.preferences = preferences
+        notesSpellCheck = preferences.bool(forKey: "notes.spellCheck")
         askBeforeDeletingNotes = !preferences.bool(forKey: "notes.skipDeleteConfirmation")
         url = directory.appendingPathComponent("planner-v1.json")
         do {
@@ -388,13 +399,36 @@ final class PlannerStore: ObservableObject {
     }
     func flush() {
         guard !blocked, dirty else { return }
+        _ = write(archive)
+    }
+
+    // Save the body and the new pin state together. A failed write must
+    // leave the previous pin visible, editable and eligible for retry.
+    func saveClosedPin(_ id: UUID, frame: CGRect) -> Bool {
+        guard !blocked else { return false }
+        if pinDraft?.id == id { return true }
+        guard let i = notes.firstIndex(where: { $0.id == id }) else { return false }
+        var snapshot = archive
+        snapshot.notes[i].pinned = false
+        snapshot.notes[i].frame = frame
+        guard write(snapshot) else { return false }
+        archive = snapshot
+        return true
+    }
+
+    private func write(_ snapshot: PlannerArchive) -> Bool {
         do {
-            let data = try JSONEncoder().encode(archive)
+            let data = try JSONEncoder().encode(snapshot)
             try data.write(to: url, options: [.atomic])
             dirty = false
-            storageError = nil
+            if storageError != nil { storageError = nil }
+            return true
         } catch {
+            // A close can fail even after the body was already autosaved.
+            // Retrying should still write the current, open note.
+            dirty = true
             storageError = "本地保存失败，请检查剩余空间或目录权限。\(error.localizedDescription)"
+            return false
         }
     }
     func note(_ id: UUID?) -> PlannerNote? { notes.first { $0.id == id } }
@@ -457,19 +491,17 @@ final class PlannerStore: ObservableObject {
         if selectedNote == id { selectedNote = notesFilter.rows(in: notes).first?.id }
         changed()
     }
-    func addReminder(title: String, date: Date, link: URL?) {
-        save(PlannerEntry(title: title, date: date, link: link))
+    func addReminder(title: String, date: Date, link: URL?, offsets: Set<Int> = [0]) {
+        save(PlannerEntry(title: title, date: date, link: link, offsets: offsets))
     }
-    func schedule(_ id: UUID, for date: Date, notify: Bool? = nil, allDay: Bool? = nil) {
+    func schedule(_ id: UUID, for date: Date, offsets: Set<Int>? = nil, allDay: Bool? = nil, now: Date = .now) {
         guard let note = note(id) else { return }
         var e = linked(id) ?? PlannerEntry(title: note.title, date: date, link: note.link, noteID: id)
         e.date = date
         if let allDay { e.allDay = allDay }
-        // Only an explicit change in the editor can re-enable a muted event.
-        // Date edits preserve the calendar's offsets, including multiple alerts.
-        if notify == false { e.offsets.removeAll() }
-        if notify == true && e.offsets.isEmpty { e.offsets = [0] }
-        save(e)
+        // nil keeps the calendar's selection, an empty set explicitly mutes it.
+        if let offsets { e.offsets = offsets }
+        save(e, now: now)
     }
     func save(_ event: PlannerEntry, now: Date = .now) {
         guard !blocked else { return }
@@ -548,6 +580,7 @@ final class PlannerStore: ObservableObject {
         }
         changed()
         refreshCards(at: .now)
+        onCompletion?(entries[i], date)
     }
     func move(_ id: UUID, to day: Date) -> Bool {
         guard var e = event(id), e.cycle == .once else { return false }
@@ -574,6 +607,7 @@ final class PlannerStore: ObservableObject {
         // Save the receipt and the pending card atomically, before showing it.
         if dirty { flush() }
         refreshCards(at: now, announce: announce)
+        afterReminderCheck?(now, resuming)
     }
 
     private func refreshCards(at now: Date, force: Bool = false, announce: Bool = false) {
@@ -620,6 +654,10 @@ final class PlannerStore: ObservableObject {
         onShowCalendar?()
     }
     func openLink(_ link: URL) {
+        if link.absoluteString == AntigravityApp.link.absoluteString {
+            AntigravityApp.open { [weak self] in self?.message = "无法打开 Antigravity，请确认应用已安装。" }
+            return
+        }
         guard ["https","http","codex","file"].contains(link.scheme?.lowercased() ?? ""),
               (!link.isFileURL || FileManager.default.fileExists(atPath: link.path)) else {
             message = "文件已移动或链接不可用，请重新关联。"

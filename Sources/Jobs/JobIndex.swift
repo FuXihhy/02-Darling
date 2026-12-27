@@ -37,7 +37,7 @@ enum DarlingJobStatus: String, Sendable, CaseIterable {
         case "waitingOnApproval", "waitingOnUserInput": return .waiting
         case "inProgress", "in_progress":
             switch pendingItem {
-            case "approvalRequest", "waitingOnApproval", "requestUserInput": return .waiting
+            case "approvalRequest", "waitingOnApproval", "waitingOnUserInput", "requestUserInput": return .waiting
             case "reasoning": return .thinking
             case "review", "reviewInProgress": return .reviewing
             default: return .running
@@ -45,6 +45,11 @@ enum DarlingJobStatus: String, Sendable, CaseIterable {
         default: return .unknown
         }
     }
+}
+
+enum DarlingJobSource: String, Sendable, CaseIterable {
+    case codex, antigravity
+    var displayName: String { self == .codex ? "Codex" : "Antigravity" }
 }
 
 struct DarlingJob: Identifiable, Equatable, Sendable {
@@ -57,8 +62,21 @@ struct DarlingJob: Identifiable, Equatable, Sendable {
     let end: Date?
     let duration: TimeInterval?
     var conversation: String? = nil
+    var source: DarlingJobSource = .codex
+    var observedTime = false
+    /// Distinct asynchronous question cards. Work can continue while these are open.
+    var pendingQuestions: Int = 0
 
+    var elapsedHint: String {
+        observedTime ? "未确认本轮开始时间，从桌宠发现运行时开始计时。" : "本轮耗时"
+    }
+    func elapsedLabel(now: Date) -> String? {
+        elapsed(now: now).map { observedTime ? "≈" + $0 : $0 }
+    }
+
+    var openTitle: String { source == .codex ? "返回 Codex 会话" : "打开 Antigravity" }
     var link: URL? {
+        if source == .antigravity { return AntigravityApp.link }
         guard Self.validID(id) else { return nil }
         return URL(string: "codex://threads/\(id)")
     }
@@ -77,7 +95,7 @@ struct DarlingJob: Identifiable, Equatable, Sendable {
         return project
     }
     func help(hidden: Bool) -> String {
-        let components = [label(hidden: hidden), projectName(hidden: hidden), "打开 Codex 会话"]
+        let components = [label(hidden: hidden), projectName(hidden: hidden), source == .codex ? "打开 Codex 会话" : openTitle]
         return components.compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -105,16 +123,20 @@ enum DarlingJobIndexError: LocalizedError {
 }
 
 /// One short-lived read-only connection per database. No ATTACH, migrations, hooks, or transcript access.
-private final class DarlingIndexDB {
+final class DarlingIndexDB {
     let db: OpaquePointer
 
-    init(_ file: URL) throws {
+    init(_ file: URL, checkpointOnly: Bool = false) throws {
         guard FileManager.default.fileExists(atPath: file.path) else { throw DarlingJobIndexError.absent }
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
+        var flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
         guard let parent = realpath(file.deletingLastPathComponent().path, nil) else { throw DarlingJobIndexError.unavailable }
         defer { free(parent) }
-        let path = String(cString: parent) + "/" + file.lastPathComponent
+        var path = String(cString: parent) + "/" + file.lastPathComponent
+        if checkpointOnly {
+            path = URL(fileURLWithPath: path).absoluteString + "?mode=ro&immutable=1"
+            flags |= SQLITE_OPEN_URI
+        }
         guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK,
               let opened = handle, sqlite3_db_readonly(opened, "main") == 1 else {
             if let handle { sqlite3_close(handle) }
@@ -167,6 +189,7 @@ private final class DarlingIndexDB {
 
 struct DarlingJobIndex: Sendable {
     let home: URL
+    private let questions = CodexQuestionMarkers()
     static var local: Self {
         if let path = ProcessInfo.processInfo.environment["CODEX_HOME"], path.hasPrefix("/") {
             return Self(home: URL(fileURLWithPath: path, isDirectory: true))
@@ -183,7 +206,7 @@ struct DarlingJobIndex: Sendable {
 
     /// Codex stores the conversation name separately. The older "title" column
     /// may hold the first user prompt, so it must not be used as a name fallback.
-    private func clean(_ raw: String?, threadID: String) -> String? {
+    static func clean(_ raw: String?, threadID: String) -> String? {
         guard let raw else { return nil }
         let pieces = raw.prefix(512).split { $0.isWhitespace || $0.isNewline }
         let text = pieces.joined(separator: " ").unicodeScalars.filter {
@@ -196,15 +219,15 @@ struct DarlingJobIndex: Sendable {
         return name
     }
 
-    private func project(_ row: [String:String], id: String) -> String {
-        if let name = clean(row["project"], threadID: id) { return name }
+    static func project(_ row: [String:String], id: String) -> String {
+        if let name = Self.clean(row["project"], threadID: id) { return name }
         guard let path = row["folder"], path.hasPrefix("/"),
               path != FileManager.default.homeDirectoryForCurrentUser.path else { return "未分组" }
         // Retain only the last component. A home directory may reveal a login name.
         let parts = path.split(separator: "/")
         guard let leaf = parts.last, leaf != ".", leaf != "..",
               !(parts.first == "Users" && parts.count <= 2),
-              let name = clean(String(leaf), threadID: id) else { return "未分组" }
+              let name = Self.clean(String(leaf), threadID: id) else { return "未分组" }
         return name
     }
 
@@ -230,10 +253,38 @@ struct DarlingJobIndex: Sendable {
             guard !Task.isCancelled else { break }
             guard line.count < 8192, let entry = try? decoder.decode(Entry.self, from: line),
                   ids.contains(entry.id), result[entry.id] == nil else { continue }
-            result[entry.id] = clean(entry.thread_name, threadID: entry.id)
+            result[entry.id] = Self.clean(entry.thread_name, threadID: entry.id)
             if result.count == ids.count { break }
         }
         return result
+    }
+
+    // Some long conversations keep the original UI id but index later turns under
+    // a second UUID. Only accept the exact two-id filename, never a free-form
+    // suffix or the id of another (even archived or child) conversation.
+    private func historyAliases(_ threads: [[String:String]], in state: DarlingIndexDB) throws -> [String:String] {
+        var aliases = [String:String]()
+        for row in threads {
+            guard let id = row["id"], UUID(uuidString: id) != nil,
+                  let path = row["rollout_path"] else { continue }
+            let suffix = String(path.suffix(108))
+            guard suffix.hasPrefix("/rollout-") || suffix.hasPrefix("rollout-"),
+                  suffix.hasSuffix(".jsonl") else { continue }
+            let file = suffix.hasPrefix("/") ? String(suffix.dropFirst()) : suffix
+            guard file.utf8.count == 107, file.range(of: #"^rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-"#, options: .regularExpression) != nil else { continue }
+            let key = file.dropFirst(28).dropLast(6)
+            guard key.hasPrefix(id + "_") else { continue }
+            let alias = String(key.suffix(36))
+            guard UUID(uuidString: alias) != nil, alias.lowercased() != id.lowercased() else { continue }
+            aliases[id] = alias
+        }
+        guard !aliases.isEmpty else { return [:] }
+        let keys = aliases.values.map { $0.lowercased() }
+        let values = keys.map { _ in "?" }.joined(separator: ",")
+        let occupied = try state.read("SELECT lower(id) AS id FROM threads WHERE lower(id) IN (\(values))", bindings: keys)
+        let reserved = Set(occupied.compactMap { $0["id"] })
+        let counts = Dictionary(grouping: keys, by: { $0 })
+        return aliases.filter { !reserved.contains($0.value.lowercased()) && counts[$0.value.lowercased()]?.count == 1 }
     }
 
     func snapshot(now: Date = Date()) throws -> [DarlingJob] {
@@ -251,14 +302,17 @@ struct DarlingJobIndex: Sendable {
         let attached = columns.contains("attached_thread_parent_id")
         let name = columns.contains("name") ? "substr(t.name,1,512)" : "NULL"
         let folder = columns.contains("cwd") ? "substr(t.cwd,1,4096)" : "NULL"
+        let path = columns.contains("rollout_path") ? "CASE WHEN length(t.rollout_path)<=4096 THEN t.rollout_path END" : "NULL"
         let threads = try state.read("""
             SELECT t.id, t.updated_at, \(hasProjects ? "substr(p.name,1,120)" : "NULL") AS project,
-                   \(name) AS conversation, \(folder) AS folder
+                   \(name) AS conversation, \(folder) AS folder, \(path) AS rollout_path
               FROM threads t \(hasProjects ? "LEFT JOIN projects p ON t.project_id = p.id" : "")
               WHERE t.archived=0 \(attached ? "AND t.attached_thread_parent_id IS NULL" : "")
               \(noChildren ? "AND NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id=t.id)" : "")
               ORDER BY t.updated_at DESC, t.id LIMIT 80
             """).filter { $0["id"].map(DarlingJob.validID) == true }
+        var activePaths = Set<String>()
+        defer { questions.prune(keeping: activePaths) }
         guard !threads.isEmpty else { return [] }
         let names = ["started_at","completed_at","duration_ms"].filter(turns.contains)
         let extras = names.map { ", t." + $0 }.joined()
@@ -266,11 +320,13 @@ struct DarlingJobIndex: Sendable {
         var conversations = [String:String]()
         for thread in threads {
             guard let id = thread["id"] else { continue }
-            conversations[id] = clean(thread["conversation"], threadID: id)
+            conversations[id] = Self.clean(thread["conversation"], threadID: id)
         }
         let missing = Set(ids).subtracting(conversations.keys)
         conversations.merge(indexedNames(for: missing)) { current, _ in current }
-        let values = ids.map { _ in "(?)" }.joined(separator: ",")
+        let aliases = try historyAliases(threads, in: state)
+        let historyIDs = ids + aliases.values
+        let values = historyIDs.map { _ in "(?)" }.joined(separator: ",")
         let latest = try hist.read("""
             WITH ids(id) AS (VALUES \(values))
             SELECT t.thread_id, t.turn_id, t.status \(extras)
@@ -278,14 +334,20 @@ struct DarlingJobIndex: Sendable {
              AND t.rollout_ordinal=(
                 SELECT MAX(a.rollout_ordinal) FROM thread_turns a WHERE a.thread_id=ids.id
              )
-            """, bindings: ids)
+            """, bindings: historyIDs)
         let byID = Dictionary(latest.compactMap { row in row["thread_id"].map { ($0, row) } },
                               uniquingKeysWith: { first, _ in first })
         let hasItems = try hist.fields("thread_items").isSuperset(of:
             ["thread_id","turn_id","item_type","rollout_ordinal","created_at_ms","completed_at_ms"])
         return try threads.compactMap { row in
             guard let id = row["id"] else { return nil }
-            let turn = byID[id] ?? [:]
+            // Ordinals belong to individual histories and reset upon rotation.
+            // Compare actual turn starts, keeping the original identity for the UI.
+            var turn = byID[id] ?? [:]
+            if let alias = aliases[id], let newer = byID[alias],
+               turn.isEmpty || (time(newer["started_at"]) ?? .distantPast) > (time(turn["started_at"]) ?? .distantPast) {
+                turn = newer
+            }
             let turnID = turn["turn_id"] ?? ""
             let start = time(turn["started_at"])
             let end = time(turn["completed_at"])
@@ -295,15 +357,159 @@ struct DarlingJobIndex: Sendable {
                 let item = try hist.read("""
                     SELECT item_type,created_at_ms,completed_at_ms FROM thread_items
                      WHERE thread_id=? AND turn_id=? ORDER BY rollout_ordinal DESC LIMIT 1
-                    """, bindings: [id,turnID]).first
+                    """, bindings: [turn["thread_id"] ?? id,turnID]).first
                 if item?["completed_at_ms"] == nil { pending = item?["item_type"] }
                 if let when = time(item?["completed_at_ms"] ?? item?["created_at_ms"]) { last = max(last, when) }
             }
             let status = DarlingJobStatus.read(turn["status"], pendingItem: pending, lastSeen: last, now: now)
-            return DarlingJob(id: id, turn: turnID, project: project(row, id: id), status: status,
+            var open = 0
+            if (status.active || status == .waiting), end == nil, !turnID.isEmpty,
+               let path = row["rollout_path"] {
+                activePaths.insert(path)
+                open = questions.count(home: home, path: path, owner: id, alias: aliases[id], turn: turnID)
+            }
+            return DarlingJob(id: id, turn: turnID, project: Self.project(row, id: id), status: status,
                               updated: last, start: start, end: end,
                               duration: turn["duration_ms"].flatMap(Double.init).map { $0 / 1000 },
-                              conversation: conversations[id])
+                              conversation: conversations[id], pendingQuestions: open)
         }
+    }
+}
+
+/// SQLite records the active turn but omits Codex's non-blocking questions.
+/// Keep only the request IDs and file cursor. No transcript decoder, argument
+/// decoding, output inspection, reply text, history import or disk cache.
+private final class CodexQuestionMarkers: @unchecked Sendable {
+    private struct Cursor {
+        var turn: String
+        var info: stat
+        var resume: off_t = 0
+        var pending = Set<String>()
+        var current = false
+    }
+    private let lock = NSLock()
+    private var cursors = [String:Cursor]()
+    private let limit: off_t = 8 * 1024 * 1024
+
+    func prune(keeping paths: Set<String>) {
+        lock.lock()
+        defer { lock.unlock() }
+        cursors = cursors.filter { paths.contains($0.key) }
+    }
+
+    // Open each component relative to the previous descriptor. A path from an
+    // index cannot cross symlinks, traverse "..", or select another thread.
+    private func session(_ home: URL, _ path: String, owner: String, alias: String?) -> Int32? {
+        let prefix = home.appendingPathComponent("sessions").path + "/"
+        guard path.hasPrefix(prefix), !path.contains("\0") else { return nil }
+        let parts = path.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts.prefix(3).allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let name = parts.last, name.hasPrefix("rollout-"),
+              name.range(of: #"^rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-"#,
+                         options: .regularExpression) != nil,
+              name.dropFirst(28) == owner + (alias.map { "_" + $0 } ?? "") + ".jsonl"
+        else { return nil }
+        let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        var fd = open(home.path, flags | O_DIRECTORY)
+        guard fd >= 0 else { return nil }
+        for directory in ["sessions"] + parts.dropLast().map(String.init) {
+            let child = openat(fd, directory, flags | O_DIRECTORY)
+            close(fd)
+            guard child >= 0 else { return nil }
+            fd = child
+        }
+        let file = openat(fd, String(name), flags)
+        close(fd)
+        return file >= 0 ? file : nil
+    }
+
+    func count(home: URL, path: String, owner: String, alias: String?, turn: String) -> Int {
+        guard !Task.isCancelled, let fd = session(home, path, owner: owner, alias: alias) else { return 0 }
+        defer { close(fd) }
+        lock.lock()
+        defer { lock.unlock() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_nlink == 1, info.st_size > 0 else { cursors[path] = nil; return 0 }
+        var cursor = Cursor(turn: turn, info: info)
+        if let previous = cursors[path], previous.turn == turn, previous.info.st_dev == info.st_dev,
+           previous.info.st_ino == info.st_ino {
+            let old = previous.info
+            if old.st_size == info.st_size, old.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
+               old.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec { return previous.pending.count }
+            if info.st_size > old.st_size, info.st_size - previous.resume <= limit {
+                cursor = previous
+                cursor.info = info
+            }
+        }
+        // Cold start, truncation or rotation: discard a cut first record. A
+        // partial final record is re-read on append without caching its bytes.
+        let start = max(cursor.resume, info.st_size - limit)
+        var bytes = Data(count: Int(info.st_size - start))
+        let n = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, start) }
+        guard n == bytes.count else { return 0 }
+        var offset = 0
+        while let newline = bytes.range(of: Self.newline, in: offset..<bytes.count)?.lowerBound {
+            if Task.isCancelled { return 0 }
+            if (offset > 0 || start == cursor.resume), newline - offset <= 128 * 1024 {
+                Self.consume(bytes[offset..<newline], cursor: &cursor)
+            }
+            offset = newline + 1
+        }
+        cursor.resume = start + off_t(offset)
+        cursors[path] = cursor
+        return cursor.pending.count
+    }
+
+    private static let newline = Data([10])
+    private static let event = Data(#""type":"event_msg","payload":{"type":""#.utf8)
+    private static let response = Data(#""type":"response_item","payload":{"type":""#.utf8)
+    private static let request = Data(#""name":"request_user_input_async""#.utf8)
+    private static let reply = Data(#""role":"user","content":[{"type":"input_text","text":"<send_user_message_question_"#.utf8)
+    private static let itemID = #"\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\""#
+
+    private static func token(_ bytes: Data, after marker: String) -> String? {
+        guard let start = bytes.range(of: Data(marker.utf8))?.upperBound else { return nil }
+        let value = bytes[start...].prefix(129).prefix {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
+        }
+        guard (1...128).contains(value.count) else { return nil }
+        return String(decoding: value, as: UTF8.self)
+    }
+
+    private static func consume(_ line: Data, cursor: inout Cursor) {
+        // Require an outer event, never an embedded copy in a compacted history.
+        let header = line.prefix(180)
+        guard let position = header.range(of: Data(#""type":""#.utf8))?.lowerBound else { return }
+        let outer = header[position...]
+        if outer.starts(with: event) {
+            let record = line[(position + event.count)...]
+            if record.starts(with: #"task_started""#.utf8) {
+                cursor.current = token(record.prefix(1024), after: #""turn_id":""#) == cursor.turn
+                cursor.pending.removeAll()
+            } else if record.starts(with: #"task_complete""#.utf8) || record.starts(with: #"turn_aborted""#.utf8) {
+                cursor.current = false
+                cursor.pending.removeAll()
+            }
+            return
+        }
+        guard outer.starts(with: response) else { return }
+        let record = line[(position + response.count)...]
+        if record.starts(with: #"function_call""#.utf8), record.range(of: request) != nil,
+           (token(record, after: #""turn_id":""#).map { $0 == cursor.turn } ?? cursor.current),
+           let id = token(record, after: #""call_id":""#), id.hasPrefix("call_"), id.count > 5 {
+            switch token(record, after: #""status":""#) {
+            case "failed", "aborted", "cancelled", "canceled": cursor.pending.remove(id)
+            default: if cursor.pending.count < 64 { cursor.pending.insert(id) }
+            }
+        } else if !cursor.pending.isEmpty, record.starts(with: #"message""#.utf8),
+                  let tag = record.prefix(320).range(of: reply)?.upperBound {
+            let marker = record[tag...].prefix(320)
+            guard ["reply>", "dismiss>", "dismissed>", "cancel>", "cancelled>"].contains(where: { marker.starts(with: $0.utf8) }),
+                  let id = token(marker, after: itemID) else { return }
+            cursor.pending.remove(id)
+        }
+        // A function_call_output is the immediate receipt, not a user reply.
     }
 }

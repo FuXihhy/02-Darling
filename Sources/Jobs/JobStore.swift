@@ -1,6 +1,15 @@
 import SwiftUI
 import AppKit
 
+extension DarlingJob {
+    // An async prompt does not pause its worker. A blocking approval is a
+    // separate action, even if the same conversation also has open questions.
+    var attentionCount: Int {
+        status.terminal ? 0 : max(0, pendingQuestions) + (status == .waiting ? 1 : 0)
+    }
+    var needsAttention: Bool { attentionCount > 0 }
+}
+
 enum DarlingJobDelay: String, CaseIterable {
     case later = "半小时后"
     case evening = "今晚 20:00"
@@ -32,10 +41,22 @@ struct DarlingJobChanges {
         var events = Set<String>()
         for job in jobs {
             let previous = before[job.id]
+            let sameTurn = previous?.turn == job.turn
+            if sameTurn, previous?.status.terminal == true { continue }
+            // A new question can arrive without an update to the turn itself.
+            // Compare two recent snapshots even when the turn timestamp is old.
+            if sameTurn && job.needsAttention && job.pendingQuestions > (previous?.pendingQuestions ?? 0) {
+                events.insert("waiting")
+                continue
+            }
             guard let event = job.status.event, job.updated >= lastPoll.addingTimeInterval(-10),
                   job.updated <= now.addingTimeInterval(60) else { continue }
-            if previous?.turn == job.turn && previous?.status.event == event { continue }
-            if previous?.turn == job.turn, previous?.status.terminal == true { continue }
+            if !sameTurn && job.needsAttention {
+                events.insert("waiting")
+                continue
+            }
+            if sameTurn && previous?.status.event == event { continue }
+            if sameTurn && event == "running" && (previous?.pendingQuestions ?? 0) > 0 { continue }
             if job.status.terminal && job.end == nil && previous?.status.active != true &&
                 previous?.status != .waiting { continue }
             events.insert(event)
@@ -50,6 +71,7 @@ final class JobStore: ObservableObject {
     // option in memory, so absence of this file also covers upgrades.
     private struct DisplayPreferences: Codable {
         var enabled: Bool?
+        var antigravityEnabled: Bool?
         var hidden: Bool?
         var floating: Bool?
         var collapsed: Bool?
@@ -59,20 +81,32 @@ final class JobStore: ObservableObject {
     private var restoring = true
     private var stopping = false
     @Published var enabled = false {
-        didSet {
-            guard oldValue != enabled, !restoring else { return }
-            if !stopping { persist() }
-            if enabled { refresh() } else { disconnect() }
-        }
+        didSet { if oldValue != enabled { connectionChanged(.codex) } }
     }
+    @Published var antigravityEnabled = false {
+        didSet { if oldValue != antigravityEnabled { connectionChanged(.antigravity) } }
+    }
+    var anyEnabled: Bool { enabled || antigravityEnabled }
+    private func connected(_ source: DarlingJobSource) -> Bool {
+        source == .codex ? enabled : antigravityEnabled
+    }
+    private var sources: [DarlingJobSource] { DarlingJobSource.allCases.filter(connected) }
     @Published private(set) var jobs: [DarlingJob] = []
     @Published private(set) var foreground: [DarlingJob] = []
     @Published private(set) var updated: Date?
-    @Published private(set) var issue: String?
+    @Published private var failures: [DarlingJobSource:String] = [:]
+    var issue: String? {
+        guard anyEnabled, sources.allSatisfy({ failures[$0] != nil }) else { return nil }
+        return sources.compactMap { failures[$0] }.joined(separator: " ")
+    }
+    var partialIssue: String? {
+        guard issue == nil else { return nil }
+        return sources.compactMap { failures[$0] }.first
+    }
     @Published private(set) var notice: String?
     @Published private(set) var preferenceIssue: String?
     @Published var hidden = false {
-        didSet { if !restoring && oldValue != hidden { persist(); overlay.dismiss(); syncPanel() } }
+        didSet { if !restoring && oldValue != hidden { persist(); overlay.dismiss(); syncPanel(); onPrivacyChange?() } }
     }
     @Published var retention = 5 {
         didSet {
@@ -92,23 +126,33 @@ final class JobStore: ObservableObject {
             syncPanel(animated:true)
         }
     }
-    var onReminder: ((String, Date, URL?) -> Void)?
+    var onReminder: ((String, Date, URL?, Set<Int>) -> Void)?
     var canAddReminder: (() -> Bool)?
     private var recentReminder: (thread: String, date: Date, added: Date)?
     var onEvent: ((String) -> Void)?
+    var onPrivacyChange: (() -> Void)?
+    var onActivityChange: (() -> Void)?
+    func currentJobs(at now:Date) -> [DarlingJob] {
+        jobs.filter { job in
+            guard connected(job.source), let stamp = lastSuccess[job.source] else {return false}
+            return (-1...30).contains(now.timeIntervalSince(stamp))
+        }
+    }
     var onShowHome: (() -> Void)?
     var onShowJobs: (() -> Void)?
     var petLevel: (() -> NSWindow.Level)?
     var petFrame: (() -> NSRect?)?
     var activeCount: Int { jobs.filter { $0.status.active }.count }
-    var waitingCount: Int { jobs.filter { $0.status == .waiting }.count }
+    var waitingCount: Int { jobs.reduce(0) { $0 + $1.attentionCount } }
 
     private let index: DarlingJobIndex
-    private var changes = DarlingJobChanges()
-    private var polling: Task<Void,Never>?
+    private let antigravityIndex: AntigravityJobIndex
+    private var antigravityClock = AntigravityTurnClock()
+    private var changes: [DarlingJobSource:DarlingJobChanges] = [:]
+    private var polling: [DarlingJobSource:Task<Void,Never>] = [:]
+    private var lastSuccess: [DarlingJobSource:Date] = [:]
     private var toast: Task<Void,Never>?
     private var expiry: Task<Void,Never>?
-    private var generation = 0
     private let overlay = JobOverlay()
     var overlayFrames: [CGRect] {
         [overlay.panel, overlay.bubble, overlay.flight].compactMap { window in
@@ -123,7 +167,8 @@ final class JobStore: ObservableObject {
     var visibleCards: [DarlingJob] { Array(foreground.prefix(cardLimit)) }
     var completedCount: Int { foreground.filter { $0.status == .ended }.count }
 
-    init(directory: URL, index: DarlingJobIndex = .local) {
+    init(directory: URL, index: DarlingJobIndex = .local, antigravityIndex: AntigravityJobIndex = .local) {
+        self.antigravityIndex = antigravityIndex
         self.index = index
         self.settings = directory.appendingPathComponent("job-display-v1.json")
         if let data = try? Data(contentsOf: settings),
@@ -133,13 +178,14 @@ final class JobStore: ObservableObject {
             collapsed = prefs.collapsed ?? false
             if let minutes = prefs.retention, [0,1,5,15,30].contains(minutes) { retention = minutes }
             enabled = prefs.enabled ?? false
+            antigravityEnabled = prefs.antigravityEnabled ?? false
         }
         restoring = false
-        if enabled { refresh() }
+        if anyEnabled { refresh() }
     }
 
     private func persist() {
-        let prefs = DisplayPreferences(enabled: enabled, hidden: hidden, floating: floating, collapsed: collapsed, retention: retention)
+        let prefs = DisplayPreferences(enabled: enabled, antigravityEnabled: antigravityEnabled, hidden: hidden, floating: floating, collapsed: collapsed, retention: retention)
         do {
             try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(prefs).write(to: settings, options: .atomic)
@@ -150,22 +196,25 @@ final class JobStore: ObservableObject {
     }
 
     func stop() {
-        // Terminating the app is not a user request to disconnect on next launch.
+        // Quit without changing either opt-in on disk.
         stopping = true
-        defer { stopping = false }
-        if enabled { enabled = false } else { disconnect() }
+        enabled = false
+        antigravityEnabled = false
+        disconnect()
+        stopping = false
     }
 
     private func disconnect() {
-        generation &+= 1
-        polling?.cancel()
-        polling = nil
-        changes = DarlingJobChanges()
+        polling.values.forEach { $0.cancel() }
+        polling.removeAll()
+        changes.removeAll()
+        antigravityClock = AntigravityTurnClock()
+        lastSuccess.removeAll()
+        failures.removeAll()
         recentReminder = nil
         toast?.cancel()
         jobs = []
         updated = nil
-        issue = nil
         notice = nil
         foreground = []
         expiry?.cancel()
@@ -173,14 +222,41 @@ final class JobStore: ObservableObject {
         overlay.tearDown()
     }
 
+    private func connectionChanged(_ source: DarlingJobSource) {
+        guard !restoring, !stopping else { return }
+        defer { onPrivacyChange?() }
+        persist()
+        if connected(source) {
+            poll(source)
+        } else if anyEnabled {
+            polling.removeValue(forKey: source)?.cancel()
+            if source == .antigravity { antigravityClock = AntigravityTurnClock() }
+            changes[source] = nil
+            failures[source] = nil
+            lastSuccess[source] = nil
+            updated = lastSuccess.values.max()
+            order(jobs.filter { $0.source != source }, at: Date())
+        } else {
+            disconnect()
+        }
+    }
+
     func refresh() {
-        guard enabled else { return }
-        generation &+= 1
-        let token = generation
-        polling?.cancel()
-        polling = Task { [weak self, index] in
+        for source in sources { poll(source) }
+    }
+
+    // Separate cancellation, retry and event baselines keep either index usable
+    // if the other is locked, absent, or explicitly disconnected mid-read.
+    private func poll(_ source: DarlingJobSource) {
+        polling[source]?.cancel()
+        polling[source] = Task { [weak self, index, antigravityIndex] in
             while !Task.isCancelled {
-                let read = Task.detached(priority: .utility) { try index.snapshot() }
+                let read = Task.detached(priority: .utility) {
+                    switch source {
+                    case .codex: return try index.snapshot()
+                    case .antigravity: return try antigravityIndex.snapshot()
+                    }
+                }
                 var next: Duration = .seconds(3)
                 do {
                     let result = try await withTaskCancellationHandler {
@@ -188,14 +264,15 @@ final class JobStore: ObservableObject {
                     } onCancel: {
                         read.cancel()
                     }
-                    guard let self, self.generation == token, self.enabled, !Task.isCancelled else { return }
-                    self.consume(result)
+                    guard let self, self.connected(source), !Task.isCancelled else { return }
+                    self.consume(result, from: source)
                 } catch {
-                    guard let self, self.generation == token, self.enabled, !Task.isCancelled else { return }
-                    self.issue = error.localizedDescription
-                    self.order([], at: Date())
-                    self.updated = nil
-                    self.changes = DarlingJobChanges()
+                    guard let self, self.connected(source), !Task.isCancelled else { return }
+                    self.failures[source] = error.localizedDescription
+                    self.lastSuccess[source] = nil
+                    self.updated = self.lastSuccess.values.max()
+                    self.changes[source] = nil
+                    self.order(self.jobs.filter { $0.source != source }, at: Date())
                     next = .seconds(15)
                 }
                 do { try await Task.sleep(for: next) } catch { return }
@@ -203,12 +280,14 @@ final class JobStore: ObservableObject {
         }
     }
 
-    private func consume(_ result: [DarlingJob]) {
+    private func consume(_ snapshot: [DarlingJob], from source: DarlingJobSource) {
         let now = Date()
-        let event = changes.receive(result, now: now)
+        let result = source == .antigravity ? antigravityClock.apply(snapshot, now: now) : snapshot
+        let event = changes[source, default: DarlingJobChanges()].receive(result, now: now)
+        lastSuccess[source] = now
         updated = now
-        if issue != nil { issue = nil }
-        order(result, at: now)
+        if failures[source] != nil { failures[source] = nil }
+        order(jobs.filter { $0.source != source } + result, at: now)
         if let event { onEvent?(event) }
     }
 
@@ -221,7 +300,7 @@ final class JobStore: ObservableObject {
     }
 
     private func rank(_ job: DarlingJob, at now: Date) -> Int {
-        if job.status == .waiting { return 0 }
+        if job.needsAttention { return 0 }
         if remainingSeconds(for: job, at: now) > 0 { return 1 }
         if job.status.active { return 2 }
         return 3
@@ -235,7 +314,7 @@ final class JobStore: ObservableObject {
             return $0.id < $1.id
         }
         let cards = sorted.prefix { rank($0, at: now) < 3 }
-        if jobs != sorted { jobs = sorted }
+        if jobs != sorted { jobs = sorted; onActivityChange?() }
         if !foreground.elementsEqual(cards) { foreground = Array(cards) }
         // Retention is relative to each card's original end time, never the
         // poll that discovered it. Do not hold an expired card until next poll.
@@ -245,7 +324,7 @@ final class JobStore: ObservableObject {
             let wait = max(0.01, end.addingTimeInterval(TimeInterval(retention) * 60).timeIntervalSinceNow)
             expiry = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-                guard let self, self.enabled, !Task.isCancelled else { return }
+                guard let self, self.anyEnabled, !Task.isCancelled else { return }
                 self.order(self.jobs, at: Date())
             }
         }
@@ -253,7 +332,12 @@ final class JobStore: ObservableObject {
     }
 
     func open(_ job: DarlingJob) {
-        guard enabled, let url = job.link, NSWorkspace.shared.open(url) else {
+        guard connected(job.source) else { return }
+        if job.source == .antigravity {
+            AntigravityApp.open { [weak self] in self?.showNotice("无法打开 Antigravity，请确认应用已安装。") }
+            return
+        }
+        guard let url = job.link, NSWorkspace.shared.open(url) else {
             showNotice("无法打开本地会话，请检查 Codex 是否已安装。")
             return
         }
@@ -266,10 +350,17 @@ final class JobStore: ObservableObject {
     }
 
     @discardableResult
-    func remind(_ job: DarlingJob, at date: Date) -> Bool {
+    func remind(_ job: DarlingJob, at date: Date, offsets: Set<Int> = [0]) -> Bool {
         let now = Date()
         guard date > now else { showNotice("这个时间已过，请重新选择。"); return false }
-        guard enabled, let callback = onReminder, let url = job.link,
+        guard !offsets.isEmpty else { showNotice("请至少选择一个提醒时间。"); return false }
+        // The clock may have advanced since the editor last refreshed. Never
+        // turn a request into an event with no usable reminders.
+        guard offsets.allSatisfy({ $0 >= 0 && PlannerDates.reminderDate(for: date, offset: $0) > now }) else {
+            showNotice("提醒时间已过，请重新选择。")
+            return false
+        }
+        guard connected(job.source), let callback = onReminder, let url = job.link,
               canAddReminder?() != false else { showNotice("日历暂不可写，提醒未添加。"); return false }
         // Debounce repeated taps without persisting a second copy of reminder data.
         if let last = recentReminder, last.thread == job.id,
@@ -277,7 +368,7 @@ final class JobStore: ObservableObject {
             showNotice("刚刚已添加这条提醒。")
             return false
         }
-        callback(hidden ? "查看 Codex 对话" : "查看「\(job.label(hidden: false))」", date, url)
+        callback(hidden ? "查看 \(job.source.displayName) 对话" : "查看「\(job.label(hidden: false))」", date, url, offsets)
         recentReminder = (job.id,date,now)
         showNotice("已添加提醒 · " + date.formatted(.dateTime.month().day().hour().minute()))
         return true
@@ -308,7 +399,7 @@ final class JobStore: ObservableObject {
     }
 
     private var canPresent: Bool {
-        enabled && floating && !suppressOverlay && !foreground.isEmpty
+        anyEnabled && floating && !suppressOverlay && !foreground.isEmpty
     }
 
     private func syncPanel(animated:Bool=false,measure:Bool=true) {
@@ -374,11 +465,12 @@ final class JobStore: ObservableObject {
 
     // A disconnected store can render the same sample in tests and the
     // dashboard preview without polling a real index or saving preferences.
-    func previewCards(now: Date = .now, showPanel: Bool = false) {
-        precondition(!enabled)
+    func previewCards(now: Date = .now, showPanel: Bool = false, pendingQuestions: Int = 0) {
+        precondition(!anyEnabled)
         if showPanel {
             restoring = true
             enabled = true
+            lastSuccess[.codex] = now
             restoring = false
         }
         func card(_ n: Int, _ title: String, _ project: String, _ state: DarlingJobStatus,
@@ -387,7 +479,7 @@ final class JobStore: ObservableObject {
             return DarlingJob(id: "thr_fixture_\(n)", turn: "1", project: project, status: state,
                               updated: stamp, start: stamp.addingTimeInterval(-elapsed),
                               end: state.terminal ? stamp : nil, duration: state.terminal ? elapsed : nil,
-                              conversation: title)
+                              conversation: title, pendingQuestions: n == 4 ? pendingQuestions : 0)
         }
         updated = now
         order([

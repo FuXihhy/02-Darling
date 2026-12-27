@@ -248,6 +248,33 @@ struct StrideLeg {
     private func pivot(_ g:CGContext,_ x:CGFloat,_ y:CGFloat,_ a:CGFloat) {
         g.translateBy(x:x,y:y);g.rotate(by:a);g.translateBy(x:-x,y:-y)
     }
+    // When the short sleeve crosses the chest its hidden shoulder cap
+    // becomes visible. Continue the fabric around the joint under the hair.
+    private func foldedSleeve(_ g: CGContext, _ m: Motion) {
+        g.saveGState()
+        defer { g.restoreGState() }
+        g.concatenate(m.shoulderL)
+        g.translateBy(x:401,y:655)
+        g.rotate(by:atan2(102.0 as CGFloat,-76))
+        g.setAlpha(m.cover)
+        g.beginTransparencyLayer(auxiliaryInfo:nil)
+        g.setLineJoin(.round)
+        func patch(_ points:[[CGFloat]], _ fill:Int, border: Double = 0) {
+            g.addPath(Self.path(points))
+            g.setFillColor(Self.ink(fill));g.setStrokeColor(Self.ink(0x33141f))
+            g.setLineWidth(border)
+            g.drawPath(using:border>0 ? .fillStroke:.fill)
+        }
+        patch([[-31,-1],[-29,-33,0,-41,31,-36],[99,-33],[129,-32,154,-25,156,-2],
+               [156,26,139,39,110,37],[50,37],[21,42,-34,37,-31,-1]],0xad2c38,border:5)
+        patch([[-25,12],[6,26,46,24,72,20],[92,14],[79,24,98,26,131,21],
+               [150,10],[144,31,128,35,110,34],[44,35],[0,36,-19,29,-25,12]],0x7e192a)
+        patch([[6,-32],[38,-36,85,-27,110,-29],[68,-21],[55,-22,31,-19,26,-16]],0xcc464e)
+        patch([[6,-28],[15,-33],[17,30],[6,33]],0x701c29)
+        patch([[-2,-20],[8,-26],[18,-8],[15,14],[6,22],[1,8]],0xe79a31,border:3)
+        patch([[0,-18],[7,-21],[11,-9],[6,10]],0xffdf86)
+        g.endTransparencyLayer()
+    }
     func draw(_ g:CGContext,pose p:PetPose, motion m:Motion, face:@escaping (CGContext,Motion)->Void) {
         func portrait() {
             HeadTurn.draw(g,m) { ctx, local in
@@ -297,7 +324,9 @@ struct StrideLeg {
             // The sleeve still occludes the wrist as it rotates underneath.
             g.saveGState()
             pivot(g,389,851,m.freeWrist)
-            if abs(m.heading)>0.25 {
+            if m.palm > 0 {
+                self.boardingHand(g, open:m.palm)
+            } else if abs(m.heading)>0.25 {
                 g.translateBy(x:389,y:851)
                 if m.heading<0 {g.scaleBy(x:1,y:-1)}
                 // The thumb folds over the fingers. A single closed contour
@@ -335,7 +364,10 @@ struct StrideLeg {
             cuffR.draw(g)
             g.restoreGState()
         }
-        g.saveGState();g.concatenate(m.shoulderL);sleeveL.draw(g);g.restoreGState()
+        if m.cover < 1 {
+            g.saveGState();g.concatenate(m.shoulderL)
+            g.setAlpha(1-m.cover);sleeveL.draw(g);g.restoreGState()
+        }
         g.saveGState();g.concatenate(m.shoulderR)
         if m.heading>0 {
             g.setAlpha(min(1,m.heading*4))
@@ -361,6 +393,7 @@ struct StrideLeg {
             g.saveGState();g.concatenate(m.shoulderL)
             g.setAlpha(leftNear);sleeveL.draw(g);g.restoreGState()
         }
+        if m.cover>0 {foldedSleeve(g,m)}
         if rightNear>0 {
             g.saveGState();g.concatenate(m.shoulderR)
             g.setAlpha(rightNear)
@@ -562,5 +595,41 @@ struct StrideLeg {
         paint([[-9,18],[14,17],[7,26],[-4,24]],0xffffff)
         paint([[0,27],[9,25],[x+15,58],[x-8,59]],0xffffff)
         paint([[x-12,64],[x-8,58,x+13,57,x+22,70],[x+4,78]],0xffffff)
+    }
+}
+
+extension Rig {
+    /// The thumb stays on the inboard side as the other fingers unroll.
+    /// The base of the palm extends inside the sleeve at every angle.
+    private func boardingHand(_ g:CGContext, open:Double) {
+        if open < 1 {
+            g.saveGState();g.setAlpha(1-open);fist.draw(g);g.restoreGState()
+        }
+        g.saveGState()
+        g.translateBy(x:389,y:851)
+        g.scaleBy(x:0.60+0.40*open,y:0.87+0.13*open)
+        g.setAlpha(open)
+        g.beginTransparencyLayer(auxiliaryInfo:nil)
+        g.setLineJoin(.round);g.setLineCap(.round)
+        g.setStrokeColor(Self.ink(0x431e2e))
+        g.setFillColor(Self.ink(0xffead9))
+        g.setLineWidth(4.3)
+        g.addPath(Self.path([[-15,-20],[0,-19],[11,-24,17,-28,27,-28],[51,-46],
+             [62,-54,72,-40,63,-33],[48,-20],[77,-26],[90,-29,95,-12,82,-9],
+             [54,-3],[85,0],[98,2,96,19,83,18],[52,14],[72,22],
+             [84,28,76,42,65,37],[37,28],[43,44],[46,59,30,62,26,51],
+             [14,35],[3,29,-1,21,-9,21],[-18,22]]))
+        g.drawPath(using:.fillStroke)
+        g.setFillColor(Self.ink(0xf7bcb2))
+        g.addPath(Self.path([[-7,8],[11,26,14,17,27,25],[37,47],[38,55,30,55,28,49],
+             [16,34],[6,30,-1,19,-12,19]]))
+        g.fillPath()
+        g.setStrokeColor(Self.ink(0xae554e))
+        g.setLineWidth(2.6)
+        g.move(to:CGPoint(x:35,y:27))
+        g.addQuadCurve(to:CGPoint(x:17,y:13),control:CGPoint(x:33,y:15))
+        g.strokePath()
+        g.endTransparencyLayer()
+        g.restoreGState()
     }
 }

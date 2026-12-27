@@ -700,6 +700,9 @@ private struct PlannerDayCell: View {
                     HStack {
                         Text("提前提醒").font(.headline)
                         Spacer()
+                        if !plan.past {
+                            PlannerCustomReminderButton(selection: $draft.offsets) { plan.elapsed($0, at: clock) }
+                        }
                         if !plan.past || (plan.preservesSchedule && !draft.offsets.isEmpty) {
                             Button("不提醒") { draft.offsets = [] }.buttonStyle(.link).disabled(draft.offsets.isEmpty)
                         }
@@ -707,10 +710,8 @@ private struct PlannerDayCell: View {
                     if plan.past && (draft.allDay || timeValid) {
                         pastNotice
                     } else {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 6) {
-                            ForEach([0,5,10,15,30,60,120,1440], id: \.self) { minutes in
-                                reminder(minutes, first: plan.first)
-                            }
+                        PlannerReminderChoices(selection: $draft.offsets) {
+                            plan.elapsed($0, at: clock)
                         }
                         reminderHint.font(.caption).foregroundStyle(.secondary)
                     }
@@ -741,32 +742,6 @@ private struct PlannerDayCell: View {
             }.controlSize(.large)
         }.padding(22).frame(width: 620).tint(PlannerTheme.red).environment(\.locale, Locale(identifier: "zh_CN"))
             .onAppear { link = draft.link?.absoluteString ?? ""; editingTitle = draft.noteID == nil }
-            .task {
-                while !Task.isCancelled {
-                    let now = Date.now
-                    clock = now
-                    let boundary = Calendar.current.dateInterval(of: .minute, for: now)?.end
-                    do { try await Task.sleep(for: .seconds(boundary?.timeIntervalSince(now) ?? 60)) }
-                    catch { return }
-                }
-            }
-            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
-                clock = .now
-            }
-    }
-    private func reminder(_ m: Int, first: Date) -> some View {
-        let label = m == 0 ? "准时" : m == 1440 ? "前一天" : m >= 60 ? "\(m / 60) 小时" : "\(m) 分"
-        let selected = draft.offsets.contains(m)
-        let elapsed = draft.cycle == .once && draft.trigger(for: first, offset: m, calendar: .current) <= clock
-        return Button {
-            if selected { draft.offsets.remove(m) } else { draft.offsets.insert(m) }
-        } label: {
-            Text(label).strikethrough(elapsed && selected).font(.system(size: 12)).frame(maxWidth: .infinity).frame(height: 26)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-                .background(selected ? PlannerTheme.red : Color.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
-            .disabled(elapsed && !selected).opacity(elapsed ? 0.55 : 1)
-            .help(elapsed ? "这个提醒时间已过" : label)
+            .plannerReminderClock($clock)
     }
 }

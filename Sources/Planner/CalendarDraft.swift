@@ -38,6 +38,10 @@ struct CalendarDraft {
     let preservesSchedule: Bool
     let recordOnly: Bool
 
+    func elapsed(_ minutes: Int, at now: Date, calendar: Calendar = .current) -> Bool {
+        entry.cycle == .once && entry.trigger(for: first, offset: minutes, calendar: calendar) <= now
+    }
+
     init(_ draft: PlannerEntry, original: PlannerEntry?, now: Date, calendar: Calendar = .current) {
         var result = draft
         let sameDate = original?.date == draft.date && original?.cycle == draft.cycle && original?.allDay == draft.allDay

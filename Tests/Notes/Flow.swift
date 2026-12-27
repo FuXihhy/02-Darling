@@ -328,6 +328,229 @@ struct NoteFlow {
         print("PASS transient sticky reuses one editor, preserves style and frame, no writes for whitespace/close/Esc, resumes after hide, commits first text once")
     }
 
+    static func saveAndClosePin(in folder: URL) throws {
+        let store = PlannerStore(directory: folder)
+        store.testingPanel = true
+        let file = folder.appendingPathComponent("planner-v1.json")
+        func submit(_ win: NSWindow, keypad: Bool = false, repeated: Bool = false) {
+            let text = keypad ? "\u{03}" : "\r"
+            NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: keypad ? [.command, .numericPad] : .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: repeated, keyCode: keypad ? 76 : 36)!)
+        }
+        store.quickNote()
+        settle()
+        let empty = store.panels[store.pinDraft!.id]!
+        editor(empty)!.insertText(" \t\n", replacementRange: NSRange(location: 0, length: 0))
+        submit(empty)
+        precondition(store.pinDraft == nil && store.panels.isEmpty && !empty.isVisible)
+        precondition(!FileManager.default.fileExists(atPath: file.path))
+
+        let other = store.newNote(PlannerNote(text: "另一条便签"))
+        store.pin(other, true)
+        let seed = PlannerNote(favorite: true, motif: 3)
+        store.quickNote(seed)
+        settle()
+        let panel = store.panels[seed.id]!
+        let text = editor(panel)!
+        precondition(panel.firstResponder === text)
+        text.setMarkedText("ming", selectedRange: NSRange(location: 4, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+        submit(panel)
+        precondition(text.hasMarkedText() && text.string == "ming" && store.note(seed.id) == nil)
+        text.insertText("明天", replacementRange: text.markedRange())
+        text.insertNewline(nil)
+        text.insertText("开会", replacementRange: text.selectedRange())
+        store.schedule(seed.id, for: .now.addingTimeInterval(7200))
+        submit(panel, repeated: true)
+        precondition(panel.isVisible)
+        let frame = panel.frame
+        submit(panel)
+        // Verify before the usual delayed autosave or another run-loop turn.
+        let reopened = PlannerStore(directory: folder)
+        let copy = reopened.note(seed.id)!
+        precondition(!copy.pinned && !panel.isVisible && store.panels[seed.id] == nil)
+        precondition(copy.text == "明天\n开会" && copy.favorite && copy.motif == 3 && copy.frame == frame)
+        precondition(reopened.linked(seed.id)?.title == "明天" && reopened.note(other)?.pinned == true)
+        let second = store.panels[other]!
+        precondition(second.isVisible)
+        let page = window(PlannerNotesView(store: store), 665, 565)
+        defer { page.close() }
+        precondition(page.makeFirstResponder(editor(page)!))
+        submit(page)
+        precondition(page.firstResponder !== editor(page) && page.isVisible && second.isVisible)
+
+        // Force an atomic write error in this isolated folder, then retry.
+        store.update(other) { $0.link = URL(string: "https://example.org/sample") }
+        store.schedule(other, for: .now.addingTimeInterval(7200))
+        second.setFrame(NSRect(origin: second.frame.origin, size: second.minSize), display: true)
+        settle()
+        let moved = folder.appendingPathExtension("saved")
+        try FileManager.default.moveItem(at: folder, to: moved)
+        let secondText = editor(second)!
+        secondText.insertText("新内容", replacementRange: NSRange(location: 0, length: 0))
+        submit(second, keypad: true)
+        precondition(second.isVisible && store.note(other)?.pinned == true && store.storageError != nil)
+        settle()
+        precondition(second.minSize == CGSize(width: 265, height: 205) && secondText.visibleRect.height > 20)
+        precondition(second.firstResponder === secondText && secondText.string == "新内容另一条便签")
+        try FileManager.default.moveItem(at: moved, to: folder)
+        submit(second, keypad: true)
+        let retried = PlannerStore(directory: folder).note(other)!
+        precondition(!second.isVisible && !retried.pinned && retried.text == "新内容另一条便签")
+        precondition(store.storageError == nil && store.panels.isEmpty)
+        print("PASS sticky ⌘Return and keypad, immediate persistence, IME and repeat guards, blank draft, unrelated windows, failed write and retry")
+    }
+
+    // Exercise the actual sticky and dashboard, including redraws *between*
+    // marked updates and the autosave deadline. No system input or pasteboard.
+    static func stickyTyping(in folder: URL) {
+        let store = PlannerStore(directory: folder)
+        store.testingPanel = true
+        let seed = PlannerNote(motif: 3)
+        let id = seed.id
+        store.quickNote(seed)
+        settle()
+        let pin = store.panels[id]!
+        let view = editor(pin)!
+        precondition(pin.alphaValue == 0 && pin.ignoresMouseEvents && pin.firstResponder === view)
+        defer { store.pin(id, false) }
+
+        func mark(_ spelling: String) {
+            view.setMarkedText(NSAttributedString(string: spelling, attributes: [.underlineStyle: 1]),
+                               selectedRange: NSRange(location: spelling.utf16.count, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        func checkMarked(_ spelling: String, after prefix: String) {
+            precondition(view === editor(pin) && pin.firstResponder === view && view.hasMarkedText())
+            precondition(view.string == prefix + spelling)
+            precondition(view.markedRange() == NSRange(location: prefix.utf16.count, length: spelling.utf16.count))
+            precondition(view.selectedRange() == NSRange(location: view.string.utf16.count, length: 0))
+        }
+        func commit(_ text: String) {
+            view.insertText(text, replacementRange: view.hasMarkedText() ? view.markedRange() : view.selectedRange())
+        }
+        mark("ni")
+        pin.setFrame(NSRect(x: 20, y: 55, width: 321, height: 262), display: false)
+        pin.savePosition()
+        settle(0.08)
+        checkMarked("ni", after: "")
+        precondition(store.notes.isEmpty)
+        commit("你")
+        mark("hao") // No run-loop turn between completing a word and starting another.
+        settle(0.08)
+        checkMarked("hao", after: "你")
+        commit("好")
+        settle(0.12)
+        mark("s")
+        mark("shi")
+        settle(0.45)
+        checkMarked("shi", after: "你好")
+        precondition(PlannerStore(directory: folder).note(id)?.text == "你好")
+        store.update(id) { $0.favorite.toggle(); $0.motif = 1 }
+        store.schedule(id, for: .now.addingTimeInterval(7200))
+        store.flush()
+        let page = window(PlannerNotesView(store: store), 665, 565)
+        defer { page.close() }
+        checkMarked("shi", after: "你好")
+        precondition(editor(page)?.string == "你好" && store.linked(id)?.title == "你好")
+        commit("世")
+        view.insertNewline(nil)
+        mark("jie")
+        settle(0.08)
+        checkMarked("jie", after: "你好世\n")
+        commit("界")
+        for char in "abc0123456789" { commit(String(char)) }
+        let typed = "你好世\n界abc0123456789"
+        func saved(_ expected: String) {
+            settle(0.08)
+            store.flush()
+            let reopened = PlannerStore(directory: folder)
+            precondition(view.string == expected && editor(page)?.string == expected)
+            precondition(store.note(id)?.text == expected && reopened.note(id)?.text == expected)
+            precondition(reopened.linked(id)?.title == expected.components(separatedBy: "\n")[0])
+        }
+        saved(typed)
+        print("PASS sticky consecutive IME updates across draft promotion, resize, autosave, style, reminder and newline")
+
+        view.breakUndoCoalescing()
+        commit("😊")
+        saved(typed + "😊")
+        view.breakUndoCoalescing()
+        for (name, expected) in [("undo:", typed), ("redo:", typed + "😊")] {
+            let action = NSSelectorFromString(name)
+            let menuItem = NSMenuItem(title: name, action: action, keyEquivalent: "z")
+            precondition(view.validateMenuItem(menuItem))
+            precondition(NSApp.sendAction(action, to: view, from: menuItem))
+            store.message = nil  // unrelated redraw must not resurrect an undone edit
+            saved(expected)
+        }
+        view.selectAll(nil)
+        mark("quan")
+        store.update(id) { $0.favorite.toggle() }
+        settle(0.08)
+        checkMarked("quan", after: "")
+        mark("") // Cancel replacement of a selection.
+        saved(typed + "😊")
+        view.selectAll(nil)
+        mark("quan")
+        commit("全")
+        mark("abc")
+        view.unmarkText()
+        saved("全abc")
+        print("PASS sticky undo/redo menu, cancelled replacement, unmark, mirror, linked title and disk reload")
+
+        // Disappearing dashboard must not finalize a clear made in the sticky.
+        view.selectAll(nil)
+        view.deleteBackward(nil)
+        settle(0.08)
+        precondition(store.pendingText(id) == "")
+        store.selectedNote = nil
+        settle()
+        precondition(store.noteAlert == nil && store.pendingText(id) == "" && store.note(id) != nil)
+        mark("chong")
+        store.flush()
+        settle(0.08)
+        checkMarked("chong", after: "")
+        commit("重新写")
+        store.selectedNote = id
+        saved("重新写")
+        let other = editor(page)!
+        precondition(page.makeFirstResponder(other))
+        other.setSelectedRange(NSRange(location: other.string.utf16.count, length: 0))
+        other.insertText("好", replacementRange: other.selectedRange())
+        other.setMarkedText("le", selectedRange: NSRange(location: 2, length: 0),
+                            replacementRange: NSRange(location: NSNotFound, length: 0))
+        store.flush()
+        settle(0.08)
+        precondition(other.hasMarkedText() && view.string == "重新写好")
+        other.insertText("了", replacementRange: other.markedRange())
+        saved("重新写好了")
+        precondition(view.undoManager?.canUndo == false)
+        print("PASS closing sibling during replacement, dashboard composition and independent undo histories")
+
+        // A composition can outlive a window switch. Test concurrent changes
+        // at the caret, after a selection, and in the selected word itself.
+        func interleave(_ local: NSRange, _ remote: NSRange, _ added: String, _ expected: String) {
+            view.setSelectedRange(local)
+            mark("jia")
+            other.insertText(added, replacementRange: remote)
+            settle(0.08)
+            precondition(view.hasMarkedText() && store.note(id)?.text == other.string)
+            commit("甲")
+            saved(expected)
+        }
+        let end = NSRange(location: 5, length: 0)
+        interleave(end, end, "乙", "重新写好了乙甲")
+        let word = NSRange(location: 2, length: 1)
+        interleave(word, NSRange(location: 7, length: 0), "😊", "重新甲好了乙甲😊")
+        interleave(word, word, "丙", "重新丙甲好了乙甲😊")
+        print("PASS concurrent edits survive IME commit at the same caret, after the selection and across an overlap")
+    }
+
+
     static func filterNavigation(in folder: URL) throws {
         let store = PlannerStore(directory: folder)
         store.hidden = true
@@ -434,12 +657,12 @@ struct NoteFlow {
         try snapshot(notes, "muted-note")
         try snapshot(pin, "muted-pin")
         var closed = 0
-        func popup(_ height: CGFloat = 537) -> NSWindow {
+        func popup(_ height: CGFloat = 544) -> NSWindow {
             window(NoteReminderEditor(store: store, id: sample) { closed += 1 }, 310, height)
         }
         let unchanged = popup()
         try snapshot(unchanged, "muted-reminder")
-        click(unchanged, x: 270, y: 503)
+        click(unchanged, x: 270, y: 518)
         unchanged.close()
         precondition(closed == 1 && store.linked(sample)?.date == date)
         precondition(store.entries.count == 1 && store.linked(sample)?.offsets.isEmpty == true)
@@ -456,14 +679,14 @@ struct NoteFlow {
         reload.checkReminders(now: revised.date.addingTimeInterval(90), resuming: true)
         precondition(reload.pending.isEmpty && reload.linked(sample)?.offsets.isEmpty == true)
         let cancelled = popup()
-        click(cancelled, x: 275, y: 470)
-        click(cancelled, x: 212, y: 503)
+        click(cancelled, x: 275, y: 421)
+        click(cancelled, x: 212, y: 518)
         cancelled.close()
         precondition(closed == 3 && store.linked(sample)?.offsets.isEmpty == true)
         let enabled = popup()
-        click(enabled, x: 275, y: 470)
+        click(enabled, x: 275, y: 421)
         try snapshot(enabled, "enabled-reminder")
-        click(enabled, x: 270, y: 503)
+        click(enabled, x: 270, y: 518)
         enabled.close()
         precondition(closed == 4 && store.linked(sample)?.offsets == [0] && store.entries.count == 1)
         try snapshot(notes, "enabled-note")
@@ -471,8 +694,8 @@ struct NoteFlow {
         precondition(store.pending.count == 1 && store.pending.first?.event == entry.id)
         store.respond(to: store.pending, minutes: 5, now: revised.date)
         let disabled = popup()
-        click(disabled, x: 275, y: 470)
-        click(disabled, x: 270, y: 503)
+        click(disabled, x: 275, y: 421)
+        click(disabled, x: 270, y: 518)
         disabled.close()
         precondition(closed == 5 && store.linked(sample)?.offsets.isEmpty == true)
         store.flush()
@@ -520,8 +743,8 @@ struct NoteFlow {
         precondition(key("\r", code: 36, flags: [], in: sameDay))
         sameDay.close()
         precondition(store.linked(sample)?.isDone(single.date) == true)
-        let moved = popup(559)
-        click(moved, x: 268, y: 346) // 一周后
+        let moved = popup(479)
+        click(moved, x: 268, y: 293) // 一周后
         try snapshot(moved, "reschedule-finished")
         precondition(key("\r", code: 36, flags: [], in: moved))
         moved.close()
@@ -536,7 +759,7 @@ struct NoteFlow {
         var jumps = 0
         store.onShowCalendar = { jumps += 1 }
         let jump = popup(559)
-        click(jump, x: 258, y: 32)
+        click(jump, x: 258, y: 20)
         jump.close()
         precondition(jumps == 1 && store.selectedDay == later)
         let series = popup(559)
@@ -665,6 +888,10 @@ struct NoteFlow {
         defer { try? files.removeItem(at: root) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        try spellCheck(in: root.appendingPathComponent("spelling"))
+        try reminderChoices(in: root.appendingPathComponent("choices"))
+        try saveAndClosePin(in: root.appendingPathComponent("save-and-close"))
+        stickyTyping(in: root.appendingPathComponent("typing"))
         try clearAndUndo(in: root.appendingPathComponent("clear-and-undo"))
         try temporaryPin(in: root.appendingPathComponent("temporary-pin"))
         try draftsAndTitles(in: root.appendingPathComponent("drafts"))
@@ -701,11 +928,11 @@ struct NoteFlow {
         try snapshot(pin, "pin")
         try styles(store, id: sample, notes: notes, pin: pin, folder: root)
         var saved = false
-        let popup = window(NoteReminderEditor(store: store, id: sample) { saved = true }, 310, 537)
+        let popup = window(NoteReminderEditor(store: store, id: sample) { saved = true }, 310, 544)
         try snapshot(popup, "reminder")
-        click(popup, x: 96, y: 333)  // 明天
+        click(popup, x: 96, y: 295)  // 明天
         fill("1415", in: popup)
-        click(popup, x: 125, y: 391)
+        click(popup, x: 125, y: 344)
         let wheel = first(PlannerWheelView.self, in: popup.contentView!)!
         precondition(wheel.accessibilityPerformIncrement())
         settle()

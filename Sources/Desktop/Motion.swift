@@ -3,7 +3,7 @@ import Foundation
 /// All distances are measured in the source drawing. Rotation units are radians.
 /// A keyed curve is monotone between extrema, with a shared velocity across
 /// intermediate samples. Holds, anticipation and overshoot are intentional keys.
-private struct Beat {
+struct Beat {
     let t: Double
     func curve(_ keys: (Double,Double)...) -> Double {
         if t <= keys[0].0 {return keys[0].1}
@@ -52,6 +52,9 @@ struct Motion {
     var look=CGPoint.zero, lids=0.0, lip=0.0, sleepy=0.0
     var yawn=0.0, grumpy=0.0, freeWrist=0.0
     var fond=0.0, restingLids=0.0, cheeks=0.0, otherLid=0.0
+    var cover=0.0
+    // Only the boarding gesture fans the fingers of the free hand.
+    var palm=0.0
     private var music=0.0, audio=0.0
     var earphones:Double {max(music,audio)}
     init(_ p:PetPose) {
@@ -105,6 +108,7 @@ struct Motion {
         restingLids=mix(restingLids,old.restingLids)
         yawn=mix(yawn,old.yawn); grumpy=mix(grumpy,old.grumpy)
         freeWrist=mix(freeWrist,old.freeWrist)
+        cover=mix(cover,old.cover)
         sleepy=mix(sleepy,old.sleepy)
         music=mix(music,old.music)
     }
@@ -125,6 +129,10 @@ struct Motion {
         }
         guard let action=p.routine else {return}
         switch action {
+        case .taste: taste(b)
+        case .tiptoe: tiptoe(b)
+        case .sneeze: sneeze(b)
+        case .butterfly: followButterfly(b)
         case .sweet:
             // Look first. Lift the whole forearm, test the weight, roll the
             // stick between the fingers twice, follow through and lower it.
@@ -393,8 +401,9 @@ struct Motion {
 struct PoseHandoff {
     private var last: PetPose?
     private var lastStart:Double?
-    private var source:Motion?
+    private var source:PetPose?
     private var began=0.0
+    private var duration=0.185
     // Playback belongs to the surface and can change while the action stays
     // idle. A reversal starts at the exact displayed opacity.
     private var audioTarget=false
@@ -421,17 +430,55 @@ struct PoseHandoff {
         if !animated || input.edge != nil { source=nil }
         else if let prior=last, lastStart != start || prior.routine != input.routine {
             let elapsed=input.time-prior.time
-            if let action=prior.routine,
-               Routine.gallery.contains(action) || action == .pat || action.isWake || action == .lifted || prior.carriedAsleep,
-               prior.edge == nil, (1-prior.phase)*action.duration>0.025 || prior.carriedAsleep,
-               elapsed>=0, elapsed<0.20 {
-                source=Motion(prior);began=input.time
-            } else if source == nil || elapsed>0.20 {source=nil}
+            let unfinished = prior.routine.map { (1-prior.phase)*$0.duration > 0.025 } ?? false
+            // A stop still has a pose while the arm is coming down. A new
+            // click in that interval starts at the already blended joints.
+            if prior.edge == nil, elapsed>=0, elapsed<0.20,
+               unfinished || prior.leaving != nil || prior.carriedAsleep {
+                source=prior
+                began=input.time
+                let m=Motion(prior)
+                let reach=max(abs(m.leftArm),abs(m.rightArm),abs(m.leftArm+m.leftElbow)*0.57,
+                              abs(m.rightArm+m.rightElbow)*0.72)
+                // Long reaches need room to retract. Pickup and landing
+                // must remain responsive to the pointer.
+                duration = input.routine == .lifted || input.routine == .land ? 0.185 :
+                    0.185 + 0.175*input.smooth((reach-0.28)/1.50)
+            } else {source=nil}
         }
-        if let source {
-            let t=(input.time-began)/0.185
-            if t<1 { next.leaving=source; next.previousWeight=1-next.smooth(t) }
-            else {self.source=nil}
+        if let previous=source {
+            let dt=max(0,input.time-began)
+            if dt<duration {
+                var prior=previous
+                // Brake the outgoing movement over the first 60 ms instead
+                // of abruptly freezing its velocity on a fast keyframe.
+                if let action=prior.routine, prior.leaving == nil, !prior.carriedAsleep {
+                    let u=min(dt,0.06)
+                    let coast=u*(1-u/0.12)
+                    prior.phase=min(1,prior.phase+coast/action.duration)
+                    prior.time+=coast
+                }
+                next.leaving=Motion(prior)
+                next.previousWeight=1-next.smooth(dt/duration)
+                var effects=previous.fadingEffects
+                if let a=previous.routine {
+                    // A normal wake already draws the same sleep marks. On
+                    // stop or pickup, leave them drifting above the pillow.
+                    let leavingSleep=(a == .sleepy || a.isWake) &&
+                        input.routine != .sleepy && input.routine?.isWake != true
+                    if leavingSleep || [.pat,.shy,.cheer,.music,.stars,.butterfly,.sneeze].contains(a) {
+                        effects.append(PetEffect(routine:a,phase:previous.phase,time:previous.time,
+                                                side:previous.patSide,opacity:1,bed:next.leaving?.bed ?? 0))
+                    }
+                }
+                next.fadingEffects=effects.compactMap { old in
+                    var e=old
+                    e.phase+=dt/e.routine.duration
+                    e.time+=dt
+                    e.opacity*=next.previousWeight
+                    return e.phase<1 && e.opacity>0.002 ? e:nil
+                }
+            } else {source=nil}
         }
         last=next
         lastStart=start

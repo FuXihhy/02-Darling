@@ -15,7 +15,23 @@ func checkReminderRecovery() throws {
         let card = entry.notices!.first!
         let timing = card.timing(at: previous, allDay: false, calendar: pacific)
         precondition(card.trigger == previous && timing.day == "明天" && timing.time == "12:00")
+        let prior = pacific.date(byAdding: .day, value: -3, to: date)!
+        var multiple = PlannerEntry(title: "提前三天", date: date, offsets: [37, 1440, 4320])
+        precondition(multiple.trigger(for: date, offset: 4320, calendar: pacific) == prior)
+        precondition(!multiple.collect(now: prior.addingTimeInterval(-1), calendar: pacific))
+        precondition(multiple.collect(now: prior, calendar: pacific))
+        precondition(multiple.notices?.first?.offset == 4320)
+        precondition(!multiple.collect(now: prior, calendar: pacific))
+        precondition(multiple.collect(now: previous, calendar: pacific))
+        precondition(multiple.collect(now: date.addingTimeInterval(-37 * 60), calendar: pacific))
+        precondition(multiple.notices?.count == 1 && multiple.notices?.first?.offset == 37)
+        var recurring = PlannerEntry(title: "每周", date: date, cycle: .week, offsets: [0, 4320])
+        let next = pacific.date(byAdding: .day, value: 7, to: date)!
+        let nextTrigger = pacific.date(byAdding: .day, value: -3, to: next)!
+        precondition(recurring.collect(now: nextTrigger, since: nextTrigger.addingTimeInterval(-1), calendar: pacific))
+        precondition(recurring.notices?.count == 1 && recurring.notices?.first?.occurrence == next)
     }
+    print("PASS custom offsets 37 minutes and 3 days, mixed previous-day alerts, repeated poll, DST and weekly occurrence")
     let newYear = pacific.date(from: DateComponents(year: 2027, month: 1, day: 1, minute: 5))!
     let eve = newYear.addingTimeInterval(-600)
     let timing = ReminderTiming(newYear, at: eve, allDay: false, calendar: pacific)

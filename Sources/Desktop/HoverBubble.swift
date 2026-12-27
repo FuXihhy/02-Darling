@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// Coordinates are in the containing screen's visible frame (y up).
 struct HoverPlacement {
@@ -69,16 +70,41 @@ struct HoverPlacement {
     private let detailFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
     var side = HoverPlacement.Side.above
     var tail: CGFloat = 0
+    var activate: (() -> Void)?
+    private var pressed = false
     override var isFlipped: Bool { true }
 
     init(_ line: HoverLine) {
         self.line = line
         let title = (line.text as NSString).size(withAttributes: [.font: font]).width
         let detail = ((line.detail ?? "") as NSString).size(withAttributes: [.font: detailFont]).width
-        let width = min(276, ceil(max(title, detail)) + 69)
+        let width = min(276, ceil(max(title, detail)) + (line.hasLink ? 87 : 69))
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: line.detail == nil ? 60 : 78))
+        if line.hasLink {
+            setAccessibilityElement(true)
+            setAccessibilityRole(.button)
+            let destination = line.workID != nil ? "打开工作来源":(line.opensWork ? "查看工作动态":"打开日历")
+            setAccessibilityLabel([line.text, line.detail, destination].compactMap { $0 }.joined(separator: "，"))
+        }
     }
     required init?(coder: NSCoder) { nil }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { activate != nil }
+    override func resetCursorRects() {
+        if activate != nil { addCursorRect(bounds.insetBy(dx: 9, dy: 9), cursor: .pointingHand) }
+    }
+    override func mouseDown(with event: NSEvent) {
+        pressed = outline().contains(convert(event.locationInWindow, from: nil))
+    }
+    override func mouseUp(with event: NSEvent) {
+        defer { pressed = false }
+        if pressed && outline().contains(convert(event.locationInWindow, from: nil)) { activate?() }
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard let activate else { return false }
+        activate()
+        return true
+    }
 
     private func outline() -> NSBezierPath {
         let rect = bounds.insetBy(dx: 9, dy: 9)
@@ -143,7 +169,13 @@ struct HoverPlacement {
         NSBezierPath(ovalIn: CGRect(x: center.x-12.5, y: center.y-12.5, width: 25, height: 25)).fill()
         let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
             .applying(.init(paletteColors: [accent]))
-        if let icon = NSImage(systemSymbolName: line.symbol, accessibilityDescription: nil)?
+        if line.symbol == "butterfly", let g = NSGraphicsContext.current?.cgContext {
+            g.saveGState()
+            g.translateBy(x: center.x, y: center.y)
+            g.scaleBy(x: 0.096, y: 0.096)
+            Butterfly.draw(g, phase: 0.5, candy: .init(x: 0, y: 65), opacity: 1)
+            g.restoreGState()
+        } else if let icon = NSImage(systemSymbolName: line.symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(config) {
             icon.draw(in: CGRect(x: center.x-icon.size.width/2, y: center.y-icon.size.height/2,
                                  width: icon.size.width, height: icon.size.height))
@@ -151,7 +183,7 @@ struct HoverPlacement {
         func label(_ text: String, _ y: CGFloat, _ type: NSFont, _ ink: NSColor) {
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
-            let box = CGRect(x: 50, y: y-10, width: bounds.width-65, height: 21)
+            let box = CGRect(x: 50, y: y-10, width: bounds.width - (line.hasLink ? 83 : 65), height: 21)
             (text as NSString).draw(in: box, withAttributes: [
                 .foregroundColor: ink, .font: type, .paragraphStyle: style
             ])
@@ -162,6 +194,17 @@ struct HoverPlacement {
             label(detail, center.y+10, detailFont, ink)
         } else {
             label(line.text, center.y, font, ink)
+        }
+        if line.hasLink {
+            let arrow = NSBezierPath()
+            arrow.move(to: .init(x: bounds.maxX - 26, y: center.y - 4))
+            arrow.line(to: .init(x: bounds.maxX - 22, y: center.y))
+            arrow.line(to: .init(x: bounds.maxX - 26, y: center.y + 4))
+            arrow.lineWidth = 1.8
+            arrow.lineCapStyle = .round
+            arrow.lineJoinStyle = .round
+            accent.setStroke()
+            arrow.stroke()
         }
     }
 }
@@ -174,6 +217,7 @@ struct HoverPlacement {
     // Nonactivating windows may not receive implicit animator updates. Only
     // keep a timer alive during a transition, including a reversed fade-in.
     func present(_ show: Bool, animated: Bool) {
+        if !show { ignoresMouseEvents = true }
         fade?.invalidate()
         fade = nil
         let from = alphaValue
@@ -202,50 +246,213 @@ struct HoverPlacement {
 }
 
 @MainActor final class HoverSpeaker {
+    weak var companion: LocalCompanion?
+    var hasPending: Bool {waiting != nil}
+    var isAside: Bool {source == .aside || source == .welcome || source == .hovering}
     private var active: SpeechPanel?
     var window: NSPanel? { active }
     private var conversation = HoverConversation()
+    private var dialogue = InteractionDialogue()
+    private var waiting: AnyCancellable?
+    private var changes: AnyCancellable?
+    private var expiry: DispatchWorkItem?
+    private enum Source { case hovering, interaction, welcome, aside }
+    private var source: Source?
+    private let shouldGreet: () -> Bool
+    private var lastWelcome: String?
+    private var lastWorkLink = -Double.infinity
+
+    init(shouldGreet: @escaping () -> Bool = { Int.random(in: 0..<3) == 0 }) {
+        self.shouldGreet = shouldGreet
+    }
+
+    func cancel() { clear(animated: false) }
+
+    private func clear(animated: Bool) {
+        expiry?.cancel()
+        expiry = nil
+        changes = nil
+        waiting = nil
+        source = nil
+        active?.present(false, animated: animated)
+        active = nil
+    }
+
+    private func close(after delay: Double, animated: Bool, crossing: Bool = false) {
+        expiry?.cancel()
+        let request = DispatchWorkItem { [weak self, weak bubble = active] in
+            guard let self, let bubble, self.active === bubble else { return }
+            if crossing && bubble.frame.contains(NSEvent.mouseLocation) {
+                self.close(after: 4, animated: animated)
+            } else {
+                self.clear(animated: animated)
+            }
+        }
+        expiry = request
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: request)
+    }
+
+    func interact(to panel: PetPanel, planner: PlannerStore, jobs: JobStore) {
+        cancel()
+        let pet = panel.pet
+        guard pet.visible, !pet.presenting, !pet.pass, panel.isVisible else { return }
+        let time = ProcessInfo.processInfo.systemUptime
+        let local = companion?.reply(.interact)
+        let reply = local.map{InteractionDialogue.Reply(action:$0.action,line:$0.line)}
+            ?? dialogue.next(mood: pet.mood.feeling(at: time), edge: pet.edge, focusing: pet.focus)
+        // A shortcut to an existing collapsed control. No queries, thread
+        // names, status summaries or work-history access for this reply.
+        let offerWork = local == nil && !pet.focus && jobs.collapsed && !jobs.overlayFrames.isEmpty &&
+            time-lastWorkLink>300 && [.tilt,.wink,.tiptoe,.nod].contains(reply.action)
+        let spoken = offerWork ? HoverLine(symbol:"briefcase.fill",text:"一起看看工作进度吗？",
+                                             detail:"展开 02の仕事",opensWork:true) : reply.line
+        if offerWork {lastWorkLink=time}
+        pet.mood.visit(at: time)
+        pet.play(reply.action, at: time)
+        if pet.now == reply.action {
+            present(spoken, to: panel, planner: planner, jobs: jobs, source: .interaction)
+        } else {
+            // A sleeping pet queues the requested action after a natural
+            // wake. Listen for the actual handoff, not a guessed duration.
+            let start = pet.start
+            waiting = pet.changesPublisher.sink { [weak self, weak panel, weak planner, weak jobs] in
+                guard let self, let panel, let planner, let jobs else { return }
+                let pet = panel.pet
+                guard pet.visible, !pet.presenting, !pet.pass, panel.isVisible else {
+                    self.cancel()
+                    return
+                }
+                guard pet.start != start || pet.now == reply.action else { return }
+                self.waiting = nil
+                if pet.now == reply.action {
+                    self.present(spoken, to: panel, planner: planner, jobs: jobs, source: .interaction)
+                }
+            }
+        }
+    }
+
+    func aside(_ reply:CompanionReply, to panel:PetPanel, planner:PlannerStore, jobs:JobStore, petting:Bool) {
+        cancel()
+        if !petting {panel.pet.play(reply.action,automatic:true)}
+        present(reply.line,to:panel,planner:planner,jobs:jobs,source:.aside)
+    }
+
+    func welcome(to panel: PetPanel, planner: PlannerStore, jobs: JobStore) {
+        let pet = panel.pet
+        if let companion, companion.options.local {
+            guard !pet.focus, pet.pace == .natural, active == nil, waiting == nil,
+                  planner.reminder?.isVisible != true, let reply = companion.arrival() else {return}
+            aside(reply,to:panel,planner:planner,jobs:jobs,petting:false)
+            return
+        }
+        guard pet.hoverTalk, !pet.focus, pet.pace == .natural, active == nil,
+              waiting == nil, shouldGreet() else { return }
+        let greetings = ["我回来啦，想我了吗？", "Darling，给你带了颗星星。", "降落成功！又见面啦。"]
+        let text = greetings.filter { $0 != lastWelcome }.randomElement()!
+        lastWelcome = text
+        present(.init(symbol: "sparkles", text: text), to: panel, planner: planner, jobs: jobs, source: .welcome)
+    }
 
     func respond(_ change: HeadHover.Change, to panel: PetPanel, planner: PlannerStore, jobs: JobStore) {
+        // Head-hover ends immediately when the pointer moves to a menu.
+        // A deliberately requested reply has its own lifetime.
+        guard source == nil || source == .hovering, waiting == nil else { return }
         switch change {
         case .none: return
-        case .dismiss, .fade:
-            active?.present(false, animated: change == .fade && panel.surface.isIdle)
-            active = nil
+        case .dismiss: cancel()
+        case .fade:
+            if (active?.contentView as? HoverBubble)?.line.hasLink == true {
+                // Give the pointer time to cross the gap between the head
+                // and an actionable date. Normal chatter never catches clicks.
+                close(after: 1.1, animated: panel.surface.isIdle, crossing: true)
+            } else {
+                clear(animated: panel.surface.isIdle)
+            }
         case .show:
-            guard window == nil, let screen = panel.screen, panel.isVisible,
-                  planner.reminder?.isVisible != true else { return }
             let pet = panel.pet
+            guard active == nil, !pet.focus, pet.hoverTalk, panel.screen != nil, panel.isVisible,
+                  planner.reminder?.isVisible != true else { return }
+            if let reply = companion?.reply(.hover) {
+                // A real head stroke cancels a pending hover. Don't have an
+                // authored reply synthesize that same cancellation.
+                pet.play(reply.action == .pat ? .shy : reply.action,automatic:true)
+                present(reply.line,to:panel,planner:planner,jobs:jobs,source:.hovering)
+                return
+            }
             let line = conversation.next(at: Date(), entries: planner.entries, schedule: pet.hoverSchedule,
-                                         edge: pet.edge, music: pet.audio || pet.now == .music, focusing: pet.focus)
-            let view = HoverBubble(line)
-            let pins = planner.panels.values.filter { $0.isVisible }.map { $0.frame }
-            let position = HoverPlacement(pet: panel.frame, edge: pet.edge, size: view.bounds.size,
-                                          area: screen.visibleFrame, avoiding: jobs.overlayFrames + pins)
-            view.side = position.side
-            view.tail = position.tail
-            let bubble = SpeechPanel(contentRect: position.frame, styleMask: [.borderless, .nonactivatingPanel],
-                                     backing: .buffered, defer: false)
-            bubble.contentView = view
-            bubble.isOpaque = false
-            bubble.backgroundColor = .clear
-            bubble.hasShadow = false
-            bubble.ignoresMouseEvents = true
-            bubble.hidesOnDeactivate = false
-            bubble.animationBehavior = .none
-            bubble.isReleasedWhenClosed = false
-            bubble.level = panel.level
-            bubble.collectionBehavior = panel.collectionBehavior
-            active = bubble
-            bubble.alphaValue = 0
-            // Keep the pet's position in the window stack. A system overlay
-            // can be the first window at the pointer without accepting input.
-            bubble.order(.above, relativeTo: panel.windowNumber)
-            #if QA
-            // Exercise real window opacity while keeping isolated test content invisible.
-            view.isHidden = true
-            #endif
-            bubble.present(true, animated: panel.surface.isIdle)
+                                         edge: pet.edge, music: pet.audio || pet.now == .music, focusing: false)
+            present(line, to: panel, planner: planner, jobs: jobs, source: .hovering)
+        }
+    }
+
+    private func present(_ line: HoverLine, to panel: PetPanel, planner: PlannerStore, jobs: JobStore, source: Source) {
+        let pet = panel.pet
+        guard let screen = panel.screen, panel.isVisible, pet.visible, !pet.pass, !pet.presenting else { return }
+        let view = HoverBubble(line)
+        let pins = planner.panels.values.filter { $0.isVisible }.map { $0.frame }
+        var blockers = jobs.overlayFrames + pins
+        if let reminder = planner.reminder, reminder.isVisible { blockers.append(reminder.frame) }
+        let position = HoverPlacement(pet: panel.frame, edge: pet.edge, size: view.bounds.size,
+                                      area: screen.visibleFrame, avoiding: blockers)
+        view.side = position.side
+        view.tail = position.tail
+        let bubble = SpeechPanel(contentRect: position.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+        if let day = line.calendarDay {
+            view.activate = { [weak self, weak planner, weak bubble] in
+                guard let self, let bubble, self.active === bubble, let planner else { return }
+                self.cancel()
+                // Opening an informational link must not acknowledge a reminder.
+                planner.selectedDay = day
+                planner.onShowCalendar?()
+            }
+        } else if line.opensWork {
+            view.activate = { [weak self,weak jobs,weak bubble] in
+                guard let self,let jobs,let bubble,self.active === bubble else {return}
+                self.cancel()
+                if let id = line.workID, let source = line.workSource,
+                   let target = jobs.currentJobs(at:Date()).first(where:{$0.id == id && $0.source == source}) {
+                    jobs.open(target)
+                }
+                else if jobs.overlayFrames.isEmpty || !jobs.collapsed {jobs.onShowJobs?()}
+                else if jobs.collapsed {jobs.collapsed=false}
+            }
+        }
+        bubble.contentView = view
+        bubble.isOpaque = false
+        bubble.backgroundColor = .clear
+        bubble.hasShadow = false
+        bubble.ignoresMouseEvents = view.activate == nil
+        bubble.hidesOnDeactivate = false
+        bubble.animationBehavior = .none
+        bubble.isReleasedWhenClosed = false
+        bubble.level = panel.level
+        bubble.collectionBehavior = panel.collectionBehavior
+        active = bubble
+        self.source = source
+        bubble.alphaValue = 0
+        #if QA
+        // Invisible offscreen checks must not steal clicks from the desktop.
+        view.isHidden = true
+        bubble.ignoresMouseEvents = true
+        #endif
+        bubble.order(.above, relativeTo: panel.windowNumber)
+        bubble.present(true, animated: panel.surface.isIdle)
+        if source != .hovering { close(after: 4, animated: panel.surface.isIdle) }
+        let schedule = pet.hoverSchedule
+        let height = pet.height
+        let start = pet.start
+        changes = pet.changesPublisher.sink { [weak self, weak panel] in
+            guard let panel else { return }
+            let pet = panel.pet
+            if !panel.isVisible || !pet.visible || pet.presenting || pet.pass || pet.height != height ||
+                pet.now == .lifted || (source != .interaction && pet.focus) ||
+                ((source == .hovering || source == .welcome) && !pet.hoverTalk) ||
+                (source == .hovering && schedule != pet.hoverSchedule) ||
+                (source != .hovering && pet.now != nil && pet.start != start) {
+                self?.cancel()
+            }
         }
     }
 }
+

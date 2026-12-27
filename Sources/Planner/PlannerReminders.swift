@@ -44,12 +44,8 @@ struct ReminderTiming: Equatable {
 }
 
 extension PlannerEntry {
-    /// "前一天" is the same local clock time on the previous calendar day, even across DST.
     func trigger(for occurrence: Date, offset: Int, calendar: Calendar) -> Date {
-        if offset == 1440, let prior = calendar.date(byAdding: .day, value: -1, to: occurrence) {
-            return prior
-        }
-        return occurrence.addingTimeInterval(-Double(offset) * 60)
+        PlannerDates.reminderDate(for: occurrence, offset: offset, calendar: calendar)
     }
 
     /// Legacy archives stored only one snooze deadline. Recover the most recent
@@ -94,37 +90,43 @@ extension PlannerEntry {
         }
 
         let first = calendar.startOfDay(for: date)
-        let start = max(reminderFrom ?? (calendar.date(byAdding: .day, value: -1, to: first) ?? first),
-                        min(lastPass ?? .distantPast, now))
-        // Iterate only touched days during normal polling. On the first pass
-        // through a v1 file there may be no cursor: use the first scheduled day.
-        let end = offsets.contains(1440) ? (calendar.date(byAdding: .day, value: 1, to: now) ?? now)
-                                        : now.addingTimeInterval(Double(offsets.max() ?? 0) * 60)
-        var day = cycle == .once ? first : max(first, calendar.startOfDay(for: start))
-        var index = Dictionary(queued.indices.map { (queued[$0].occurrence, $0) }, uniquingKeysWith: { a,_ in a })
-        let ordered = offsets.sorted(by: >)
-        while start <= now && day <= end {
-            if let event = occurrence(on: day, calendar: calendar), !isDone(event) {
-                for offset in ordered {
-                    let fire = trigger(for: event, offset: offset, calendar: calendar)
-                    guard fire >= start, fire <= now,
-                          delivered.insert("\(key(event))/\(offset)").inserted else { continue }
-                    let notice = PlannerNotice(event: id, occurrence: event, trigger: fire, offset: offset,
-                                               missed: (resuming && now > fire) || now.timeIntervalSince(fire) >= 60)
-                    if let i = index[event] {
-                        // A chosen snooze takes precedence over other offsets for this occurrence.
-                        guard queued[i].snooze == nil, queued[i].trigger <= fire else { continue }
-                        queued[i] = notice
-                    } else {
-                        index[event] = queued.count
-                        queued.append(notice)
-                    }
-                    visible = true
-                }
+        let earliest = reminderFrom ?? offsets.map { trigger(for: first, offset: $0, calendar: calendar) }.min() ?? first
+        let start = max(earliest, min(lastPass ?? .distantPast, now))
+        // Shift the polling interval forward for each lead time. A 30-day
+        // reminder shouldn't require scanning 30 days on every timer tick.
+        func occurrenceDay(at instant: Date, offset: Int) -> Date {
+            if offset.isMultiple(of: 1440) {
+                let day = calendar.startOfDay(for: instant)
+                return calendar.date(byAdding: .day, value: offset / 1440, to: day) ?? day
             }
-            guard cycle != .once, let next = calendar.date(byAdding: .day, value: 1, to: day),
-                  next > day else { break }
-            day = next
+            return calendar.startOfDay(for: instant.addingTimeInterval(Double(offset) * 60))
+        }
+        var index = Dictionary(queued.indices.map { (queued[$0].occurrence, $0) }, uniquingKeysWith: { a,_ in a })
+        func enqueue(_ event: Date, offset: Int) {
+            let fire = trigger(for: event, offset: offset, calendar: calendar)
+            guard fire >= start, fire <= now,
+                  delivered.insert("\(key(event))/\(offset)").inserted else { return }
+            let notice = PlannerNotice(event: id, occurrence: event, trigger: fire, offset: offset,
+                                       missed: (resuming && now > fire) || now.timeIntervalSince(fire) >= 60)
+            if let i = index[event] {
+                // A chosen snooze takes precedence over other offsets for this occurrence.
+                guard queued[i].snooze == nil, queued[i].trigger <= fire else { return }
+                queued[i] = notice
+            } else {
+                index[event] = queued.count
+                queued.append(notice)
+            }
+            visible = true
+        }
+        for offset in offsets.sorted(by: >) where start <= now {
+            var day = cycle == .once ? first : max(first, occurrenceDay(at: start, offset: offset))
+            let end = occurrenceDay(at: now, offset: offset)
+            while day <= end {
+                if let event = occurrence(on: day, calendar: calendar), !isDone(event) { enqueue(event, offset: offset) }
+                guard cycle != .once, let next = calendar.date(byAdding: .day, value: 1, to: day),
+                      next > day else { break }
+                day = next
+            }
         }
         if changed || visible {
             notices = queued.isEmpty ? nil : queued

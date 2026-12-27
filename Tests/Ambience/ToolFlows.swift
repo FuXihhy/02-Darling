@@ -80,18 +80,22 @@ struct ToolFlows {
         let job = DarlingJob(id: "thr_test_002", turn: "3", project: "开发 02", status: .ended,
                              updated: .now, start: nil, end: .now, duration: 45)
         let jobs = JobStore(directory: root, index: DarlingJobIndex(home: root))
-        var written = [(Date, URL?)]()
-        jobs.onReminder = { _, date, url in written.append((date, url)) }
+        var written = [(Date, URL?, Set<Int>)]()
+        jobs.onReminder = { _, date, url, offsets in written.append((date, url, offsets)) }
         jobs.enabled = true
         defer { jobs.stop() }
         host(JobReminderEditor(store: jobs, job: job))
         let expected = DarlingJobDelay.tomorrow.date(now: Date())
         press("明早 09:00", x: 255, y: 330)
-        press("添加提醒", x: 251, y: 450)
-        guard written.count == 1 && written[0].0 == expected && written[0].1 == job.link else {
+        let bottom = window.contentView!.fittingSize.height
+        press("提前 15 分钟", x: 262, y: bottom - 91)
+        press("提前 1 小时", x: 120, y: bottom - 59)
+        press("添加提醒", x: 251, y: bottom - 26)
+        guard written.count == 1 && written[0].0 == expected && written[0].1 == job.link &&
+              written[0].2 == [0,15,60] else {
             print("unexpected reminder",written,expected as Any)
             exit(1)
         }
-        print("PASS · focus, audio controls, project reminder in offscreen SwiftUI windows")
+        print("PASS · focus, audio controls, multi-select project reminder in offscreen SwiftUI windows")
     }
 }

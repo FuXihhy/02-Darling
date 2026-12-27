@@ -4,7 +4,8 @@ import AVFoundation
 // Offline inspection of the same renderer used by the desktop window.
 // No app delegate, user preferences, microphone, capture or live cursor.
 private let fps: Int32 = 60
-private let width = 960, height = 1280
+private let flight = CommandLine.arguments.contains("--flight")
+private let width = flight ? 1440:960, height = flight ? 960:1280
 private let bounds = CGRect(x: 0, y: 0, width: width, height: height)
 private func timestamp(_ n: Int) -> CMTime { CMTime(value: Int64(n), timescale: fps) }
 private struct Failure: Error, CustomStringConvertible {
@@ -20,6 +21,12 @@ struct Playback {
     private static var swing=CarrySwing(grip:grip,point:.zero,height:panel.width*1435/1220,at:0)
     private static var handoff=PoseHandoff()
     private static let scenes=CommandLine.arguments.contains("--scenes")
+    private static let daily=CommandLine.arguments.contains("--daily")
+    private static let switches=CommandLine.arguments.contains("--switches")
+    private static let changes: [(Routine, Double)] = [
+        (.butterfly, 3.12), (.taste, 1.62), (.tiptoe, 1.27), (.sneeze, 1.42),
+        (.music, 1.95), (.cheer, 0.54), (.pat, 1.50)
+    ]
     private static let patDemo=CommandLine.arguments.contains("--pat")
     private static let interrupted = CommandLine.arguments.contains("--wake")
     private static let nap = CommandLine.arguments.contains("--nap")
@@ -31,11 +38,16 @@ struct Playback {
         ("起身 · 0.25×", Nap.wakingAt, 3.2, 0.25)
     ]
     private static func span(_ routine:Routine, _ action:Int) -> Double {
+        if flight {return [2.75,3.20,3.15,3.60][action]}
+        if switches {return changes[action].1}
         if nap {return cuts[action].duration}
         if carrying && routine == .lifted {return 4.5}
         return (interrupted || scenes) && routine == .sleepy ? (scenes ? 6.1:4.0):routine.duration
     }
     private static let gallery: [Routine] = {
+        if flight {return [.wink,.land,.wink,.land]}
+        if daily {return Routine.additions}
+        if switches {return changes.map { $0.0 }}
         if nap {return Array(repeating: .sleepy, count: cuts.count)}
         if scenes {return [.sleepy,.wake,.music,.stars,.runLeft,.run]}
         if patDemo {return [.pat,.pat]}
@@ -52,7 +64,35 @@ struct Playback {
         1, 0.980, 0.951, 1, 1, 0.938, 0.906, 1
     ], locations: [0, 1], count: 2)!
 
+    private static let flightNames=["离场","召回","右侧探头 · 离场","右侧探头 · 召回"]
+    private static func drawFlight(_ buffer:CVPixelBuffer,_ action:Int,_ elapsed:Double) throws {
+        CVPixelBufferLockBaseAddress(buffer,[])
+        defer {CVPixelBufferUnlockBaseAddress(buffer,[])}
+        guard let base=CVPixelBufferGetBaseAddress(buffer),
+              let g=CGContext(data:base,width:width,height:height,bitsPerComponent:8,
+                bytesPerRow:CVPixelBufferGetBytesPerRow(buffer),space:space,
+                bitmapInfo:CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            else {throw Failure("Missing flight preview context")}
+        g.translateBy(x:0,y:bounds.height);g.scaleBy(x:1,y:-1)
+        NSGraphicsContext.saveGraphicsState()
+        defer {NSGraphicsContext.restoreGraphicsState()}
+        NSGraphicsContext.current=NSGraphicsContext(cgContext:g,flipped:true)
+        let dark=action>1, edge:PeekEdge?=dark ? .right:nil
+        let inbound=action%2==1
+        let field=CGRect(x:0,y:0,width:720,height:480)
+        g.scaleBy(x:2,y:2)
+        NSGradient(starting:dark ? NSColor(red:0.13,green:0.13,blue:0.28,alpha:1):NSColor(red:0.72,green:0.76,blue:0.92,alpha:1),
+                   ending:dark ? NSColor(red:0.51,green:0.37,blue:0.57,alpha:1):NSColor(red:1,green:0.89,blue:0.84,alpha:1))!.draw(in:field,angle:90)
+        let home=edge?.frame(center:CGPoint(x:0,y:240),height:242,in:field) ??
+            CGRect(x:177,y:108,width:206,height:289)
+        let scene=FlightScene(area:field,home:home,pose:PetPose(routine:nil,breathing:false,edge:edge),inbound:inbound)
+        scene.draw(g,at:inbound ? max(0,scene.duration-elapsed*0.94):max(0,elapsed-0.2))
+        let caption="02   /   "+flightNames[action]
+        (caption as NSString).draw(at:CGPoint(x:20,y:441),withAttributes:[
+            .font:NSFont.systemFont(ofSize:14,weight:.semibold),.foregroundColor:dark ? NSColor.white:ink])
+    }
     private static func draw(_ buffer: CVPixelBuffer, action: Int, elapsed: Double, frame: Int) throws {
+        if flight {try drawFlight(buffer,action,elapsed);return}
         let routine = gallery[action]
         let sample = nap ? cuts[action].start + elapsed * cuts[action].speed : elapsed
         let phase = min(1, sample / routine.duration)
@@ -61,6 +101,10 @@ struct Playback {
             pose.inBed = !interrupted || action==3 || action==4
         }
         if patDemo {pose.patSide=action==0 ? -1:1}
+        if daily || switches {
+            let start = (1.25 + gallery.indices.prefix(action).reduce(0.0) { $0 + span(gallery[$1],$1) })
+            pose = handoff.sample(pose,start:start,animated:true)
+        }
         let closeup = nap && action >= 2
         let size = closeup ? CGSize(width:1220,height:1710) : (carrying ? panel:CGSize(width:790,height:1108))
         var target = CGRect(x:bounds.midX-size.width/2,y:40,width:size.width,height:size.height)
@@ -179,7 +223,7 @@ struct Playback {
             // Round cumulative times, preventing per-action rounding drift.
             let stop = Int(ceil((offset + span(routine, action)) * Double(fps) - 1e-8))
             print(String(format: "%02d  %6.3f – %6.3f s   %3d frames   ", action + 1,
-                         timestamp(frame).seconds, timestamp(stop).seconds, stop - frame) + (nap ? cuts[action].name : routine.rawValue))
+                         timestamp(frame).seconds, timestamp(stop).seconds, stop - frame) + (flight ? flightNames[action] : nap ? cuts[action].name : routine.rawValue))
             while frame < stop {
                 let timeout = ProcessInfo.processInfo.systemUptime + 30
                 while !input.isReadyForMoreMediaData {

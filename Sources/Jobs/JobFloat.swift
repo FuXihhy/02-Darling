@@ -48,7 +48,7 @@ private struct DarlingDragStrip: NSViewRepresentable {
 func swatch(_ rgb:Int) -> Color {
     Color(red:Double((rgb>>16)&255)/255, green:Double((rgb>>8)&255)/255, blue:Double(rgb&255)/255)
 }
-private enum PetBadge {
+enum PetBadge {
     @MainActor static let avatar: NSImage? = {
         let art=Bundle.main.url(forResource:"B-anime",withExtension:"png") ??
             URL(fileURLWithPath:FileManager.default.currentDirectoryPath+"/Art/Style-Study-01/B-anime.png")
@@ -76,13 +76,28 @@ private struct MessageBubble: Shape {
 
 struct DarlingJobFloat: View {
     @ObservedObject var store: JobStore
-    private var counts:String {
-        let waiting=store.waitingCount, done=store.completedCount
+    private var countBadge:some View {
+        let active=store.activeCount, waiting=store.waitingCount, done=store.completedCount
         let ended=store.foreground.filter{$0.status.terminal}.count
-        return [store.activeCount>0 ? "\(store.activeCount) 运行":nil,
-                waiting>0 ? "\(waiting) 待确认":nil,
-                ended>0 ? "\(ended) \(done == ended ? "结束":"已停")":nil]
+        let counts=[active>0 ? "\(active) 运行":nil,
+                    waiting>0 ? "\(waiting) 待操作":nil,
+                    ended>0 ? "\(ended) \(done == ended ? "结束":"已停")":nil]
             .compactMap{$0}.joined(separator:" · ")
+        let compact = active >= 10 || waiting >= 10 || ended >= 10
+        return ViewThatFits(in:.horizontal) {
+            Text(counts).fixedSize()
+            HStack(spacing:compact ? 4:6) {
+                if active > 0 { Text("\(Image(systemName:"waveform.path.ecg")) \(active)") }
+                if waiting > 0 { Text("\(Image(systemName:"hand.raised.fill")) \(waiting)") }
+                if ended > 0 { Text("\(Image(systemName:done == ended ? "checkmark.circle.fill":"stop.circle.fill")) \(ended)") }
+            }.font(.system(size:compact ? 9.5:11,weight:.bold,design:.rounded)).monospacedDigit().fixedSize()
+            Text("\(store.foreground.count) 项")
+        }
+        .font(.system(size:11,weight:.bold,design:.rounded)).lineLimit(1).monospacedDigit()
+        .foregroundStyle(swatch(0xc6f5e4))
+        .padding(.horizontal,8).padding(.vertical,4)
+        .background(swatch(0x3f534f),in:Capsule())
+        .accessibilityElement(children:.ignore).accessibilityLabel(counts).help(counts)
     }
     private var header: some View {
         HStack(spacing:5) {
@@ -107,11 +122,7 @@ struct DarlingJobFloat: View {
                         Text("02").italic().foregroundStyle(swatch(0xffb8bf))
                         Text("の仕事")
                     }.font(.system(size:16,weight:.heavy,design:.rounded)).fixedSize().accessibilityLabel("02の仕事")
-                    Text(counts).font(.system(size:11,weight:.bold,design:.rounded))
-                        .lineLimit(1).minimumScaleFactor(0.78).monospacedDigit()
-                        .foregroundStyle(swatch(0xc6f5e4))
-                        .padding(.horizontal,8).padding(.vertical,4)
-                        .background(swatch(0x3f534f),in:Capsule())
+                    countBadge
                 }
                 Spacer(minLength:0)
             }.frame(height:33).contentShape(Rectangle()).overlay(DarlingDragStrip(onDrag:{store.beginDrag()}))
@@ -166,6 +177,17 @@ struct DarlingJobFloat: View {
     }
 }
 
+struct QuestionBadge: View {
+    let count:Int
+    var body:some View {
+        Text("待答 \(count)")
+            .font(.system(size:10.5,weight:.bold,design:.rounded)).monospacedDigit()
+            .foregroundStyle(swatch(0x8a3a00)).padding(.horizontal,6).padding(.vertical,2)
+            .background(swatch(0xffdb91),in:Capsule()).fixedSize()
+            .accessibilityLabel("\(count) 个问题等待回答")
+    }
+}
+
 private struct FloatCard: View {
     @ObservedObject var store: JobStore
     let job: DarlingJob
@@ -173,7 +195,7 @@ private struct FloatCard: View {
     let featured: Bool
     @State private var hovered=false
     @State private var reminder=false
-    private var warm:Bool { job.status == .waiting || (job.status == .ended && !featured) }
+    private var warm:Bool { job.needsAttention || (job.status == .ended && !featured) }
     private var ink:Color {
         if job.status == .failed {return swatch(0x952344)}
         if warm {return swatch(0x724209)}
@@ -187,7 +209,8 @@ private struct FloatCard: View {
     }
     private var tone:Color { warm ? swatch(0xf2ac33):job.status.terminal ? swatch(0xdb4459):swatch(0x419f92) }
     private var statusIcon:String {
-        switch job.status {
+        if job.pendingQuestions > 0 && job.needsAttention { return "questionmark.bubble.fill" }
+        return switch job.status {
         case .waiting: "hand.raised.fill"
         case .thinking: "sparkles"
         case .reviewing: "text.magnifyingglass"
@@ -220,12 +243,12 @@ private struct FloatCard: View {
     }
     private var description:some View {
         HStack(spacing:6) {
-            Text("Codex").font(.system(size:10.5,weight:.bold,design:.rounded)).padding(.horizontal,6).padding(.vertical,2)
+            Text(job.source.displayName).font(.system(size:10.5,weight:.bold,design:.rounded)).padding(.horizontal,6).padding(.vertical,2)
                 .background(tone.opacity(0.15),in:Capsule()).fixedSize()
             if job.status.terminal {
                 Image(systemName:statusIcon)
             } else {Text(job.status.rawValue).fixedSize()}
-            if let elapsed=job.elapsed(now:date) {Text(elapsed).monospacedDigit().fixedSize()}
+            if let elapsed=job.elapsedLabel(now:date) {Text(elapsed).monospacedDigit().fixedSize().help(job.elapsedHint)}
             if let project=job.projectName(hidden:store.hidden) {
                 Text("·").opacity(0.55)
                 Text(project).truncationMode(.middle).lineLimit(1)
@@ -250,6 +273,9 @@ private struct FloatCard: View {
                             Text(job.label(hidden:store.hidden)).lineLimit(1).truncationMode(.tail)
                                 .font(.system(size:14,weight:.bold)).foregroundStyle(swatch(0x36262c))
                             Spacer(minLength:0)
+                            if job.pendingQuestions > 0 && job.needsAttention {
+                                QuestionBadge(count:job.pendingQuestions)
+                            }
                             Image(systemName:"arrow.up.right").font(.system(size:11,weight:.bold))
                                 .foregroundStyle(ink.opacity(hovered ? 1:0.68))
                         }
@@ -265,7 +291,7 @@ private struct FloatCard: View {
         .onHover {hovered=$0}
         .help(job.help(hidden:store.hidden))
         .contextMenu {
-            Button("返回 Codex 会话") {store.open(job)}
+            JobOpenActions(store:store,job:job)
             Button("添加日历提醒…"){reminder=true}.disabled(store.onReminder == nil)
             Button("打开项目动态"){store.onShowJobs?()}
         }.popover(isPresented:$reminder) { JobReminderEditor(store:store,job:job) }

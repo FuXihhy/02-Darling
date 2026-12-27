@@ -15,8 +15,10 @@ import SwiftUI
 
 @MainActor
 final class PlannerPinPanel: NSPanel, NSWindowDelegate {
+    private static let minimumSize = NSSize(width: 265, height: 205)
     private weak var store: PlannerStore?
     private let noteID: UUID
+    private var previousApp: NSRunningApplication?
 
     /// Keep the whole title bar accessible on the screen with the largest
     /// visible overlap. Display changes can leave a saved frame off screen.
@@ -27,8 +29,8 @@ final class PlannerPinPanel: NSPanel, NSWindowDelegate {
         }
         let match = visible.max { overlap($0) < overlap($1) }
         let area = match.flatMap { overlap($0) > 0 ? $0 : nil } ?? fallback
-        let width = min(area.width, max(265, proposed.width))
-        let height = min(area.height, max(205, proposed.height))
+        let width = min(area.width, max(minimumSize.width, proposed.width))
+        let height = min(area.height, max(minimumSize.height, proposed.height))
         let x = min(area.maxX - width, max(area.minX, proposed.minX))
         let y = min(area.maxY - height, max(area.minY, proposed.minY))
         return CGRect(x: x, y: y, width: width, height: height)
@@ -52,11 +54,16 @@ final class PlannerPinPanel: NSPanel, NSWindowDelegate {
         titlebarAppearsTransparent = true
         titleVisibility = .visible
         isMovableByWindowBackground = false
-        minSize = NSSize(width: 265, height: 205)
+        minSize = Self.minimumSize
         collectionBehavior = [.canJoinAllSpaces]
         let host = NSHostingView(rootView: PinnedPaper(store: store, id: item.id, focus: focus))
         host.sizingOptions = []
-        contentView = host
+        // A root NSHostingView resets the panel's content minimum to zero
+        // on layout. Keep AppKit's content view in charge of live resizing.
+        let container = contentView!
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
         let screens = NSScreen.screens.map(\.visibleFrame)
         let desired: CGRect
         if let saved = item.frame, !saved.isInfinite, screens.contains(where: { $0.intersects(saved) }) {
@@ -80,13 +87,36 @@ final class PlannerPinPanel: NSPanel, NSWindowDelegate {
         }
     }
 
+    func beginWriting() {
+        // Double-clicking the nonactivating pet can interrupt another app.
+        // Remember it only for this uninterrupted writing session.
+        if !NSApp.isActive, let app = NSWorkspace.shared.frontmostApplication,
+           app != .current { previousApp = app }
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+    }
+
+    func saveAndClose() {
+        guard let store, !store.requestClearIfNeeded(noteID),
+              store.saveClosedPin(noteID, frame: frame) else { return }
+        let target = isKeyWindow ? previousApp : nil
+        store.pin(noteID, false)
+        if let target, NSApp.isActive, !target.isTerminated, !target.isHidden {
+            NSApp.yieldActivation(to: target)
+            target.activate(from: .current, options: [])
+        }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         store?.pin(noteID, false)
         return false
     }
     func windowDidMove(_ notification: Notification) { savePosition() }
     func windowDidEndLiveResize(_ notification: Notification) { savePosition() }
-    func windowDidResignKey(_ notification: Notification) { store?.flush() }
+    func windowDidResignKey(_ notification: Notification) {
+        previousApp = nil
+        store?.flush()
+    }
     func savePosition() {
         guard let store else { return }
         if store.pinDraft?.id == noteID {
@@ -122,8 +152,7 @@ extension PlannerStore {
             window.ignoresMouseEvents = true
             window.orderBack(nil)
         } else if focus {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+            window.beginWriting()
         } else { window.orderFront(nil) }
         window.savePosition()
     }
@@ -263,12 +292,7 @@ extension PlannerStore {
             return "原提醒 " + (fire.day.isEmpty ? fire.date : fire.day) + " " + fire.time
         }
         if store.isRestored(card) { return "上次未确认" }
-        switch card.offset {
-        case 1440: return "提前一天"
-        case 0: return "准时提醒"
-        case .some(let n): return "提前 \(n) 分钟"
-        case nil: return "稍后提醒"
-        }
+        return card.offset.map { PlannerDates.offsetLabel($0) } ?? "稍后提醒"
     }
     @ViewBuilder private func row(_ card: PlannerNotice) -> some View {
         if let item = store.event(card.event) {

@@ -15,22 +15,59 @@ struct ScheduleDraftSheet: View {
     @State private var text = ""
     @State private var key = ""
     @State private var preview: ScheduleDraftRequest?
-    @State private var editing = false
-    @State private var title = ""
-    @State private var date = Date()
+    @State private var draft: ScheduleDraftRequest.Draft?
+    @State private var clock = Date.now
     @State private var message = ""
     @State private var busy: Task<Void,Never>?
     @State private var confirm: ScheduleDraftKeys.Action?
     @State private var added = false
 
+    init(planner: PlannerStore, draft: ScheduleDraftRequest.Draft? = nil) {
+        self.planner = planner
+        _draft = State(initialValue: draft)
+    }
+
+    private func review(_ item: Binding<ScheduleDraftRequest.Draft>) -> some View {
+        let value = item.wrappedValue
+        let upcoming = value.upcoming(at: clock)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("请核对日程开始时间和提醒。修改只保留在本机。").foregroundStyle(.secondary)
+            TextField("日程标题", text: item.title)
+            DatePicker("开始时间", selection: item.date, displayedComponents: [.date, .hourAndMinute])
+                .datePickerStyle(.field)
+            Divider()
+            HStack {
+                Label("提前提醒", systemImage: "bell.fill").foregroundStyle(PlannerTheme.red)
+                Text(value.offsets.count > 1 ? "已选 \(value.offsets.count) 项" : "可多选")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                PlannerCustomReminderButton(selection: item.offsets) {
+                    PlannerDates.reminderDate(for: value.date, offset: $0) <= clock
+                }
+            }
+            PlannerReminderChoices(selection: item.offsets) {
+                PlannerDates.reminderDate(for: value.date, offset: $0) <= clock
+            }
+            if !added {
+                if value.date <= clock {
+                    Text("草稿时间已过，请修改开始时间。").font(.caption).foregroundStyle(.orange)
+                } else if value.offsets.isEmpty {
+                    Text("请至少选择一个提醒时间。").font(.caption).foregroundStyle(.orange)
+                } else if upcoming.isEmpty {
+                    Text("提醒时间已过，请改选时间。").font(.caption).foregroundStyle(.orange)
+                } else if upcoming != value.offsets {
+                    Text("划线的提醒时间已过，只保存其余提醒。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }.disabled(added).plannerReminderClock($clock)
+            .onChange(of: value) { _, _ in if !added { message = "" } }
+    }
+
     var body: some View {
         VStack(alignment:.leading, spacing:16) {
-            Text(editing ? "核对提醒" : preview == nil ? "一句话安排" : "发送前预览").font(.title2.bold())
-            if editing {
-                Text("请检查时间与标题。修改只保留在本机。").foregroundStyle(.secondary)
-                TextField("提醒标题",text:$title).disabled(added)
-                DatePicker("本地时间", selection:$date, displayedComponents:[.date,.hourAndMinute])
-                    .datePickerStyle(.field).disabled(added)
+            Text(draft != nil ? "核对提醒" : preview == nil ? "一句话安排" : "发送前预览").font(.title2.bold())
+            if let binding = Binding($draft) {
+                review(binding)
             } else if let preview {
                 Text("api.deepseek.com  ·  deepseek-flash  ·  可能产生 API 费用")
                     .font(.callout).foregroundStyle(.secondary)
@@ -44,7 +81,7 @@ struct ScheduleDraftSheet: View {
                 }.frame(height:185).background(.quaternary,in:RoundedRectangle(cornerRadius:9))
                 Text("点击发送后，将以密钥向 DeepSeek 验证身份并发送以上内容。").font(.callout)
             } else {
-                Text("只处理你输入的一项提醒。不会附带备忘、日历或 Codex 内容。")
+                Text("只处理你输入的一项提醒。不会附带备忘、日历或项目动态。")
                     .font(.callout).foregroundStyle(.secondary)
                 TextField("例如，明天下午三点提醒我参加组会",text:$text,axis:.vertical)
                     .lineLimit(2...4)
@@ -63,8 +100,9 @@ struct ScheduleDraftSheet: View {
                 if busy != nil {
                     ProgressView().controlSize(.small)
                     Text(preview == nil ? "正在访问钥匙串" : "正在生成草稿").foregroundStyle(.secondary)
-                } else if editing {
-                    Button(added ? "重试保存" : "存入本地日历") { save() }.buttonStyle(.borderedProminent)
+                } else if let draft {
+                    Button(added ? "重试保存" : "存入本地日历") { save(draft) }.buttonStyle(.borderedProminent)
+                        .disabled(!added && draft.upcoming(at: clock).isEmpty)
                 } else if let preview {
                     Button("返回修改") { self.preview = nil; message = "" }
                     Button("发送并生成") { generate(preview) }.buttonStyle(.borderedProminent)
@@ -128,24 +166,24 @@ struct ScheduleDraftSheet: View {
                 let result = try await request.generate(key:key)
                 guard !Task.isCancelled else { return }
                 key = ""
-                title = result.title
-                date = result.date
-                editing = true
+                draft = result
                 preview = nil
-                if date <= Date() { message = "草稿时间已过，请修改后保存。" }
             } catch let error as ScheduleDraftFailure { message = error.localizedDescription }
             catch { if !Task.isCancelled { message = "未能连接 DeepSeek，请检查网络后重试。" } }
         }
     }
 
-    private func save() {
+    private func save(_ draft: ScheduleDraftRequest.Draft) {
         if planner.blocked { message = "本地日历当前无法写入。"; return }
         if !added {
-            let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
-            guard (1...160).contains(name.count), date > Date() else {
+            let name = draft.title.trimmingCharacters(in:.whitespacesAndNewlines)
+            let now = Date.now
+            let offsets = draft.upcoming(at: now)
+            guard !offsets.isEmpty, offsets == draft.upcoming(at: clock) else { clock = now; return }
+            guard (1...160).contains(name.count), draft.date > now else {
                 message = "请填好标题（最多 160 字）并选择未来的时间。"; return
             }
-            planner.addReminder(title:name,date:date,link:nil)
+            planner.addReminder(title:name,date:draft.date,link:nil,offsets:offsets)
             added = true
         }
         planner.flush()

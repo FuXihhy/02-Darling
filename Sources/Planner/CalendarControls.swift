@@ -13,6 +13,23 @@ enum PlannerTheme {
 /// All day selection paths share the same local calendar and keep the wall clock
 /// time of an existing appointment, including when the UTC offset changes.
 enum PlannerDates {
+    // Whole days mean the same local wall time, including across DST.
+    static func reminderDate(for occurrence: Date, offset: Int, calendar: Calendar = .current) -> Date {
+        if offset > 0 && offset.isMultiple(of: 1440),
+           let day = calendar.date(byAdding: .day, value: -(offset / 1440), to: occurrence) {
+            return day
+        }
+        return occurrence.addingTimeInterval(-Double(offset) * 60)
+    }
+    static func offsetLabel(_ minutes: Int, short: Bool = false) -> String {
+        if minutes == 0 { return short ? "准时" : "准时提醒" }
+        if minutes == 1440 { return short ? "前一天" : "提前一天" }
+        let duration: String
+        if minutes.isMultiple(of: 1440) { duration = "\(minutes / 1440) 天" }
+        else if minutes.isMultiple(of: 60) { duration = "\(minutes / 60) 小时" }
+        else { duration = "\(minutes) " + (short ? "分" : "分钟") }
+        return short ? duration : "提前 " + duration
+    }
     static var calendar: Calendar {
         var c = Calendar.current
         c.firstWeekday = 2
@@ -171,6 +188,7 @@ struct PlannerMonthGrid: View {
 struct PlannerDateChooser: View {
     @Binding var selection: Date
     var showsShortcuts = true
+    var compact = false
     @State private var hovered: Date?
     // Keep the intended day only while a shorter month is clipping it.
     // A clock edit on that day must not turn a temporary 28 into a new choice.
@@ -224,7 +242,7 @@ struct PlannerDateChooser: View {
                     Button("一周后") { if let day = c.date(byAdding: .day, value: 7, to: selection) { pick(day) } }
                 }.controlSize(.regular)
             }
-        }.frame(width: 282, height: showsShortcuts ? 300 : 263)
+        }.frame(width: 282, height: showsShortcuts ? (compact ? 268 : 300) : 263)
             .onChange(of: c.startOfDay(for: selection)) { _, day in
                 // Presets or clock adjustments outside this view can change the day.
                 if let clipped, !c.isDate(day, inSameDayAs: clipped.date) { self.clipped = nil }
@@ -272,6 +290,143 @@ extension PlannerDates {
             if remaining == 0 { return next }
         }
         return date
+    }
+}
+
+/// One control for the calendar, notes, project reminders and schedule drafts.
+struct PlannerReminderChoices: View {
+    @Binding var selection: Set<Int>
+    let elapsed: (Int) -> Bool
+    static let presets = [0, 5, 10, 15, 30, 60, 120, 1440]
+
+    var body: some View {
+        let custom = selection.subtracting(Self.presets).sorted()
+        VStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 6) {
+                ForEach(Self.presets, id: \.self) { choice($0) }
+            }
+            if !custom.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(custom, id: \.self) { choice($0, custom: true).id($0) }
+                        }
+                    }.frame(height: 26)
+                    .onChange(of: custom) { old, current in
+                        if let new = current.first(where: { !old.contains($0) }) { proxy.scrollTo(new) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func choice(_ minutes: Int, custom: Bool = false) -> some View {
+        let chosen = selection.contains(minutes)
+        let past = elapsed(minutes)
+        let label = PlannerDates.offsetLabel(minutes, short: true)
+        return Button {
+            if chosen { selection.remove(minutes) } else { selection.insert(minutes) }
+        } label: {
+            HStack(spacing: 5) {
+                Text(label).strikethrough(past && chosen).font(.system(size: 12)).lineLimit(1)
+                if custom { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+            }.padding(.horizontal, custom ? 10 : 0)
+                .frame(maxWidth: custom ? nil : .infinity).frame(height: 26)
+                .foregroundStyle(chosen ? Color.white : Color.primary)
+                .background(chosen ? PlannerTheme.red : Color.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier("calendar.reminder.\(minutes)")
+            .accessibilityLabel((custom ? "移除" : "") + PlannerDates.offsetLabel(minutes))
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .disabled(past && !chosen).opacity(past && chosen ? 0.6 : 1)
+            .help(past ? "这个提醒时间已过" : (custom ? "移除" : "") + PlannerDates.offsetLabel(minutes))
+    }
+}
+
+struct PlannerCustomReminderButton: View {
+    @Binding var selection: Set<Int>
+    let elapsed: (Int) -> Bool
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            Label("自定义", systemImage: "plus").font(.callout)
+        }.buttonStyle(.link).fixedSize().accessibilityIdentifier("calendar.reminder.custom")
+            .popover(isPresented: $open) {
+                PlannerCustomReminderEditor(selection: $selection, elapsed: elapsed) { open = false }
+            }
+    }
+}
+
+struct PlannerCustomReminderEditor: View {
+    @Binding var selection: Set<Int>
+    let elapsed: (Int) -> Bool
+    let close: () -> Void
+    @State private var amount = ""
+    @State private var unit = 1
+    @FocusState private var typing: Bool
+
+    static func minutes(_ input: String, unit: Int) -> Int? {
+        let value = input.folding(options: .widthInsensitive, locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard [1, 60, 1440].contains(unit), let n = Int(value),
+              n > 0, n <= 365 * 1440 / unit else { return nil }
+        return n * unit
+    }
+    private var minutes: Int? { Self.minutes(amount, unit: unit) }
+    private var error: String? {
+        guard let minutes else { return amount.isEmpty ? nil : "请输入正整数，最多提前 365 天。" }
+        if selection.contains(minutes) { return "已经选择了这个提醒时间。" }
+        if elapsed(minutes) { return "这个时间已过，请缩短提前时间。" }
+        return nil
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("自定义提前提醒").font(.headline)
+            HStack(spacing: 8) {
+                Text("提前")
+                TextField("20", text: $amount).focused($typing)
+                    .textFieldStyle(.roundedBorder).multilineTextAlignment(.center)
+                    .frame(width: 70).accessibilityLabel("提前时间")
+                Picker("单位", selection: $unit) {
+                    Text("分钟").tag(1)
+                    Text("小时").tag(60)
+                    Text("天").tag(1440)
+                }.labelsHidden().pickerStyle(.segmented)
+            }
+            Text(error ?? "可多次添加。整天按当地同一时刻提醒。")
+                .font(.caption).foregroundStyle(error == nil ? Color.secondary : PlannerTheme.red)
+            HStack {
+                Spacer()
+                Button("取消", action: close).keyboardShortcut(.cancelAction)
+                Button("添加") {
+                    guard let minutes, error == nil else { return }
+                    selection.insert(minutes)
+                    close()
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .disabled(minutes == nil || error != nil)
+            }
+        }.frame(width: 264).padding(14).tint(PlannerTheme.red)
+            .onAppear { typing = true }
+    }
+}
+
+extension View {
+    /// Refresh the available times while an editor is open, including after sleep.
+    func plannerReminderClock(_ clock: Binding<Date>) -> some View {
+        task {
+            while !Task.isCancelled {
+                let now = Date.now
+                clock.wrappedValue = now
+                let boundary = Calendar.current.dateInterval(of: .minute, for: now)?.end
+                do { try await Task.sleep(for: .seconds(boundary?.timeIntervalSince(now) ?? 60)) }
+                catch { return }
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            clock.wrappedValue = .now
+        }
     }
 }
 

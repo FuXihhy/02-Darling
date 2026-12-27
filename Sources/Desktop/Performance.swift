@@ -14,15 +14,18 @@ enum Routine: String, CaseIterable, Identifiable {
     case wink = "眨单眼", nod = "点点头", tilt = "侧耳听", shy = "脸红", pout = "鼓脸", sleepy = "打盹"
     case sweet = "转转糖", hop = "小跳", runLeft = "向左跑", run = "向右跑", cheer = "庆祝", music = "听音乐", stars = "看流星"
     case pat = "摸摸头", wake = "睡醒了", grumpyWake = "起床气"
+    case taste = "尝尝糖", tiptoe = "踮脚张望", sneeze = "打喷嚏", butterfly = "追蝴蝶"
     case lifted = "拎起", land = "落地", look = "追视", busy = "思考", ask = "等你确认", upset = "受挫"
     var id: String { rawValue }
-    static var gallery: [Routine] { [.sweet,.wink,.tilt,.pout,.shy,.nod,.runLeft,.run,.sleepy,.cheer,.music,.stars,.hop,.pat] }
+    static let additions: [Routine] = [.taste, .tiptoe, .sneeze, .butterfly]
+    static let gallery: [Routine] = [.sweet,.wink,.tilt,.pout,.shy,.nod,.runLeft,.run,.sleepy,.cheer,.music,.stars,.hop,.pat] + additions
     var isRun:Bool {self == .run || self == .runLeft}
     var isWake: Bool {self == .wake || self == .grumpyWake}
     var icon: String {
         switch self {
         case .wink: "eye"; case .nod: "arrow.down"; case .tilt: "ear"; case .shy: "heart"; case .pout: "cloud"
         case .sleepy: "moon.zzz"; case .sweet: "circle.hexagongrid"; case .hop: "arrow.up"
+        case .taste: "mouth"; case .tiptoe: "binoculars"; case .sneeze: "wind"; case .butterfly: "leaf"
         case .run,.runLeft: "figure.run"; case .pat:"hand.raised"; case .cheer: "party.popper"; case .music: "headphones"; case .stars: "sparkles"
         default: "sparkle"
         }
@@ -31,6 +34,7 @@ enum Routine: String, CaseIterable, Identifiable {
         switch self {
         case .wake: 2.65; case .grumpyWake: 2.95
         case .pat: 1.5
+        case .taste: 3.45; case .tiptoe: 3.85; case .sneeze: 2.65; case .butterfly: 5.6
         case .wink: 0.68; case .nod: 1.2; case .hop: 0.95; case .cheer: 1.36; case .land: 0.39
         case .run,.runLeft: 4.45; case .music: 6.6; case .stars: 5.2; case .sleepy: Nap.duration; case .lifted: 3600; case .sweet: 3.2
         default: 2.3
@@ -43,6 +47,34 @@ enum HoverSchedule: String, CaseIterable {
 
 enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural = "自然" }
 
+// An in-memory impression of a recent visit. No daily score, stored history
+// or timer; the same mood biases quiet idle gestures and deliberate replies.
+struct PetMood {
+    enum Feeling: CaseIterable {
+        case happy, curious, drowsy, affectionate
+        var favorites: [Routine] {
+            switch self {
+            case .happy: [.wink, .cheer, .hop, .sweet, .taste]
+            case .curious: [.tilt, .tiptoe, .butterfly]
+            case .drowsy: [.nod, .sleepy, .shy]
+            case .affectionate: [.pat, .pout, .shy, .taste]
+            }
+        }
+    }
+    private var lastVisit: Double?
+    private var fond = false
+    mutating func visit(at time: Double, petting: Bool = false) {
+        fond = petting || lastVisit.map { (0..<45).contains(time - $0) } == true
+        lastVisit = time
+    }
+    func feeling(at time: Double, hour: Int = Calendar.current.component(.hour, from: Date())) -> Feeling {
+        if let lastVisit, (0..<150).contains(time - lastVisit) {
+            return fond && time - lastVisit < 75 ? .affectionate : .happy
+        }
+        return (6..<23).contains(hour) ? .curious : .drowsy
+    }
+}
+
 @MainActor final class PetControls: ObservableObject {
     static let sizes:ClosedRange<Double> = 120...520
     static let defaultHeight:Double = 242
@@ -50,7 +82,15 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
     private let changes = PassthroughSubject<Void,Never>()
     var changesPublisher: AnyPublisher<Void,Never> { changes.eraseToAnyPublisher() }
     @Published var height: Double { didSet { save(height,"height") } }
+    @Published var orbitScale: Double {
+        didSet {
+            let clamped = orbitScale.isFinite ? max(0.55, min(1.2, orbitScale)) : 0.7
+            if orbitScale != clamped {orbitScale = clamped; return}
+            save(orbitScale, "orbitScale")
+        }
+    }
     @Published var inFront: Bool { didSet { save(inFront,"inFront") } }
+    @Published var showMenuBarIcon: Bool { didSet { prefs.set(showMenuBarIcon, forKey:"showMenuBarIcon") } }
     @Published var hideFullScreen: Bool { didSet {save(hideFullScreen,"hideFullScreen")} }
     @Published var peekEnabled:Bool {didSet{save(peekEnabled,"peekEnabled")}}
     var edge:PeekEdge? {didSet{prefs.set(edge?.rawValue,forKey:"peekEdge")}}
@@ -77,6 +117,7 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
     private var blinkStart = -5.0
     private var blinkAt = ProcessInfo.processInfo.systemUptime + 2.7
     private var lastAuto: Routine?
+    var mood = PetMood()
     var lastPosition: NSPoint? {
         get { (prefs.string(forKey:"petPosition")).map(NSPointFromString) }
         set { prefs.set(newValue.map(NSStringFromPoint), forKey:"petPosition") }
@@ -95,7 +136,10 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
         prefs = defaults
         defaults.register(defaults:["inFront":true,"hoverTalk":true,"breathing":true,"hideFullScreen":true,"peekEnabled":true,"track":true,"height":Self.defaultHeight,"snap":true,"delay":35.0])
         height = min(Self.sizes.upperBound,max(Self.sizes.lowerBound,defaults.double(forKey:"height")))
+        let scale = defaults.object(forKey:"orbitScale") as? Double ?? 0.7
+        orbitScale = scale.isFinite ? max(0.55, min(1.2, scale)) : 0.7
         inFront = defaults.bool(forKey:"inFront")
+        showMenuBarIcon = defaults.bool(forKey:"showMenuBarIcon")
         hideFullScreen = defaults.bool(forKey:"hideFullScreen")
         peekEnabled=defaults.bool(forKey:"peekEnabled")
         edge=PeekEdge(rawValue:defaults.string(forKey:"peekEdge") ?? "")
@@ -158,7 +202,10 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
             begin(.sleepy,at:time-Nap.entry,extend:true)
             return
         }
-        if action == .pat {patSide=(touchX ?? 520)<520 ? -1:1}
+        if action == .pat {
+            patSide=(touchX ?? 520)<520 ? -1:1
+            if touchX != nil { mood.visit(at: time, petting: true) }
+        }
         queue=[action]
         startNext(at:time)
     }
@@ -196,7 +243,7 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
         }
         if t>=blinkAt {
             // Let deliberate facial expressions finish before an automatic blink.
-            if let action=now, [.wink,.pat,.shy,.cheer,.upset,.sleepy,.wake,.grumpyWake].contains(action) {
+            if let action=now, [.wink,.pat,.shy,.cheer,.upset,.sleepy,.wake,.grumpyWake,.sneeze,.taste].contains(action) {
                 blinkAt=start+action.duration+Double.random(in:0.7...1.3)
             } else {
                 blinkStart=t
@@ -204,8 +251,9 @@ enum Pace: String,CaseIterable { case still = "静态", calm = "安静", natural
             }
         }
         if t>=idleAt && now == nil && edge == nil {
-            let actions:[Routine]=[.wink,.tilt,.shy,.nod,.sweet,.sleepy,.pout]
-            let pick=actions.filter{$0 != lastAuto}.randomElement()
+            let actions:[Routine]=[.wink,.tilt,.shy,.nod,.sweet,.sleepy,.pout,.taste,.tiptoe,.butterfly]
+            let favored=mood.feeling(at:t).favorites
+            let pick=(actions + actions.filter(favored.contains)).filter{$0 != lastAuto}.randomElement()
             idleAt=t+extraDelay;lastAuto=pick
             play(pick,at:t,automatic:true)
         }
@@ -234,6 +282,17 @@ struct LidMotion {
 
 import Combine
 
+// A transient effect has no copy of the figure. Only the effect's clock
+// and remaining opacity survive when its action is interrupted.
+struct PetEffect {
+    let routine: Routine
+    var phase: Double
+    var time: Double
+    let side: Double
+    var opacity: Double
+    let bed: Double
+}
+
 struct PetPose {
     var routine:Routine?
     var phase:Double = 0
@@ -246,6 +305,7 @@ struct PetPose {
     var edge:PeekEdge?
     var leaving:Motion?
     var previousWeight=0.0
+    var fadingEffects: [PetEffect] = []
     var lidAmount:Double { Motion(self).lids }
     var intensity:Double {
         if routine == .pat {return smooth(min(phase*8.3,(1-phase)*5.5))}

@@ -3,7 +3,7 @@ import SQLite3
 import AppKit
 import SwiftUI
 
-private func exec(_ file: URL, _ sql: String) {
+func exec(_ file: URL, _ sql: String) {
     var db: OpaquePointer?
     precondition(sqlite3_open(file.path, &db) == SQLITE_OK)
     defer { sqlite3_close(db) }
@@ -24,6 +24,15 @@ private struct JobTests {
     }
 
     @MainActor static func run() async throws {
+        if CommandLine.arguments.contains("--antigravity-summary") {
+            let rows = try AntigravityJobIndex.local.snapshot()
+            print("Antigravity read-only • rows", rows.count,
+                  "named", rows.filter { $0.conversation != nil }.count,
+                  "with workspace", rows.filter { $0.project != "未分组" }.count,
+                  "running", rows.filter { $0.status.active }.count,
+                  "ended", rows.filter { $0.status == .ended }.count)
+            return
+        }
         if CommandLine.arguments.contains("--local-summary") {
             let rows = try DarlingJobIndex.local.snapshot()
             let named = rows.filter { $0.conversation != nil && $0.label(hidden: false) == $0.conversation }.count
@@ -124,6 +133,7 @@ private struct JobTests {
         precondition(jobs.first { $0.id == c }?.label(hidden:false) == "未命名对话")
         precondition(jobs.first { $0.id == d }?.label(hidden:false) == "临时项目 · 未命名对话")
         for item in jobs {
+            precondition(item.source == .codex && item.openTitle == "返回 Codex 会话")
             precondition(item.projectName(hidden:true) == nil && item.help(hidden:true) == "已隐藏的对话 · 打开 Codex 会话")
             precondition(!item.help(hidden:false).contains("聊天正文") && !item.help(hidden:false).contains("/Users/"))
             precondition(!item.help(hidden:false).contains(item.id.suffix(6)))
@@ -145,16 +155,16 @@ private struct JobTests {
         try Data(#"{"enabled":false,"hidden":false,"floating":true,"retention":5}"#.utf8)
             .write(to:oldDir.appendingPathComponent("job-display-v1.json"))
         let old=JobStore(directory:oldDir,index:index)
-        precondition(!old.collapsed && !old.enabled && old.floating && !old.hidden)
+        precondition(!old.collapsed && !old.anyEnabled && !old.antigravityEnabled && old.floating && !old.hidden)
         precondition(WorkSignal(jobs.filter{$0.status == .failed}) == .failed)
         precondition(WorkSignal(jobs.filter{$0.status == .interrupted}) == .paused)
         let prefs = base.appendingPathComponent("job-display-v1.json")
         precondition(!FileManager.default.fileExists(atPath:prefs.path))
         store.suppressOverlay = !ui
         var events = [String]()
-        var reminders = [(String,Date,URL?)]()
+        var reminders = [(String,Date,URL?,Set<Int>)]()
         store.onEvent = { events.append($0) }
-        store.onReminder = { reminders.append(($0,$1,$2)) }
+        store.onReminder = { reminders.append(($0,$1,$2,$3)) }
         store.enabled = true
         for _ in 0..<100 where store.updated == nil { try await Task.sleep(for:.milliseconds(20)) }
         precondition(store.activeCount == 1 && store.waitingCount == 1)
@@ -173,6 +183,7 @@ private struct JobTests {
         store.remind(store.jobs.first { $0.id == e }!,.later)
         precondition(reminders.first?.2?.absoluteString == "codex://threads/\(e)")
         precondition(reminders.first!.0 == "查看「整理本周的阅读笔记」")
+        precondition(reminders.first!.3 == [0])
         precondition(abs(reminders.first!.1.timeIntervalSinceNow-1800) < 3)
         let ended = store.jobs.first { $0.id == e }!
         precondition(!store.remind(ended, .later) && reminders.count == 1)
@@ -182,7 +193,11 @@ private struct JobTests {
         precondition(!store.remind(ended, at: manual) && reminders.count == 1)
         store.canAddReminder = { true }
         store.hidden = true
-        precondition(store.remind(ended, at: manual) && reminders.count == 2)
+        for invalid: Set<Int> in [[], [-1], [120], [0, 1440]] {
+            precondition(!store.remind(ended, at: manual, offsets: invalid) && reminders.count == 1)
+        }
+        precondition(store.remind(ended, at: manual, offsets: [17,60]) && reminders.count == 2)
+        precondition(reminders.last?.3 == [17,60])
         precondition(reminders.last?.1 == manual && reminders.last?.2 == ended.link)
         precondition(!reminders.last!.0.contains("阅读笔记") && !reminders.last!.0.contains("本地资料"))
         store.hidden = false
@@ -193,9 +208,22 @@ private struct JobTests {
         precondition(DarlingJobFilter.waiting.apply(to: jobs, project:nil, query:"项目空间", hidden:false).map(\.id) == [b])
         precondition(DarlingJobFilter.all.apply(to: jobs, project:"临时项目", query:"阅读笔记", hidden:false).isEmpty)
         precondition(DarlingJobFilter.all.apply(to: jobs, project:"临时项目", query:"阅读笔记", hidden:true).count == jobs.count)
-        print("PASS separate pending and running filters, custom reminder, blocked calendar, past and repeated taps")
+        print("PASS separate pending and running filters, default and custom reminders, empty, past, blocked and repeated taps")
         if ui {
             try await panelChecks(store)
+            let pendingStore = JobStore(directory:base.appendingPathComponent("pending-questions"),index:index)
+            pendingStore.petFrame = { CGRect(x:400,y:180,width:200,height:280) }
+            pendingStore.previewCards(showPanel:true, pendingQuestions:2)
+            try await observe("parallel questions, running and finished") {
+                pendingStore.testingBubble?.isVisible == true && pendingStore.testingPanel?.isVisible == true
+            }
+            let pendingSignals = WorkSignals(pendingStore.foreground)
+            precondition(pendingSignals.active == 2 && pendingSignals.ended == 2 && pendingSignals.waiting == 2)
+            precondition(pendingStore.visibleCards.first?.pendingQuestions == 2)
+            precondition(pendingStore.activeCount == 2 && pendingStore.waitingCount == 2 && pendingStore.completedCount == 2)
+            precondition(pendingStore.testingBubble?.frame.size == CGSize(width:64,height:49))
+            try export(pendingStore.testingBubble!,as:"jobs-bubble-async")
+            try export(pendingStore.testingPanel!,as:"jobs-panel-async")
             let dest=ProcessInfo.processInfo.environment["DARLING_TEST_EXPORT"]
             if let out = ProcessInfo.processInfo.environment["DARLING_TEST_PANEL"] ?? dest.map({ $0+"/jobs-panel.png" }) {
                 let preview = JobStore(directory:base.appendingPathComponent("panel"),index:index)
@@ -237,6 +265,7 @@ private struct JobTests {
                     win.contentView = nil
                     win.close()
                 }
+                try capture(JobsView(store:pendingStore),650,500,"jobs-page-async")
                 try capture(JobsView(store:store),650,500,"jobs-on")
                 let fresh = JobStore(directory:base.appendingPathComponent("fresh"),index:index)
                 try capture(JobsView(store:fresh),650,500,"jobs-off")
@@ -245,9 +274,10 @@ private struct JobTests {
                 store.hidden = false
                 let editor=JobReminderEditor(store:store,job:ended)
                 let size=NSHostingView(rootView:editor).fittingSize
-                precondition(size.width <= 311 && size.height <= 490)
+                precondition(size.width <= 311 && size.height <= 580)
                 try capture(editor,size.width,size.height,"jobs-reminder")
             }
+            pendingStore.stop()
             let view = NSHostingView(rootView:JobsView(store:store).frame(width:650,height:500))
             view.frame = NSRect(x:0,y:0,width:650,height:500)
             view.layoutSubtreeIfNeeded()
@@ -282,7 +312,8 @@ private struct JobTests {
         disabled.retention = 1
         disabled.stop()
         let saved = try JSONSerialization.jsonObject(with:Data(contentsOf:prefs)) as! [String:Any]
-        precondition(Set(saved.keys) == ["enabled","hidden","floating","retention","collapsed"])
+        precondition(Set(saved.keys) == ["enabled","antigravityEnabled","hidden","floating","retention","collapsed"])
+        precondition(saved["antigravityEnabled"] as? Bool == false)
         let restored = JobStore(directory:base,index:index)
         precondition(restored.enabled && restored.hidden && !restored.floating && restored.retention == 1 && restored.collapsed)
         restored.collapsed = false
@@ -309,6 +340,8 @@ private struct JobTests {
         precondition(DarlingJobDelay.evening.date(now:atNight,calendar:calendar) == nil)
         let next = DarlingJobDelay.tomorrow.date(now:atNight,calendar:calendar)!
         precondition(calendar.component(.year, from:next) == 2027 && calendar.component(.hour,from:next) == 9)
+        try await AntigravityTests.run(in: base.appendingPathComponent("both-sources"))
+        try CodexFamilyTests.run(in: base.appendingPathComponent("codex-families"))
         print("Jobs OK • isolated SQLite, projection status, history filtering, links, reminders, closure and deduplication")
     }
 
@@ -395,6 +428,17 @@ private struct JobTests {
         print("PASS exported thought, work panel and fold trajectory beside the current ArtCheck pet")
     }
 
+    // Snapshotting starts on a later pass. Check the actual animation phase
+    // rather than assuming that the click and first frame are simultaneous.
+    @MainActor static func observe(_ stage:String, within limit:Double = 1.25, _ ready:() -> Bool) async throws {
+        let start = ProcessInfo.processInfo.systemUptime
+        while !ready() && ProcessInfo.processInfo.systemUptime - start < limit {
+            try await Task.sleep(for:.milliseconds(8))
+        }
+        precondition(ready(), "Missing work panel state " + stage)
+        print("Observed",stage,"after",Int((ProcessInfo.processInfo.systemUptime - start)*1000),"ms")
+    }
+
     @MainActor static func panelChecks(_ store: JobStore) async throws {
         let area=NSScreen.main!.visibleFrame
         var anchor:CGRect?=CGRect(x:area.midX-102,y:area.midY-145,width:205,height:288)
@@ -416,24 +460,32 @@ private struct JobTests {
         precondition(WorkSignals(store.foreground).showsDone)
         try export(dot,as:"jobs-bubble-waiting")
         click(panel,x:264,y:27)
-        try await Task.sleep(for:.milliseconds(90))
+        try await observe("fold in progress") {
+            guard let view=store.testingOverlay.flight else {return false}
+            return (0.05...0.94).contains(store.testingOverlay.testProgress) &&
+                view.frame.width < expanded.width && view.frame.width>24
+        }
         precondition(store.collapsed && !panel.isVisible && dot.isVisible)
         guard let flight=store.testingOverlay.flight else {fatalError("missing transition")}
         precondition(flight.ignoresMouseEvents && flight.frame.width < expanded.width && flight.frame.width>24)
-        try await Task.sleep(for:.milliseconds(300))
+        try await observe("fold complete") {store.testingOverlay.flight==nil && !panel.isVisible}
         precondition(!panel.isVisible && dot.isVisible && store.testingOverlay.flight==nil)
         click(dot,x:32,y:20)
-        try await Task.sleep(for:.milliseconds(400))
+        try await observe("unfold complete") {store.testingOverlay.flight==nil && panel.isVisible}
         precondition(!store.collapsed && panel.isVisible && panel.frame==expanded)
         print("PASS click the header to fold into a 64 × 49 thought, click thought to expand, detached nonblocking flight")
         click(dot,x:32,y:20)
-        try await Task.sleep(for:.milliseconds(125))
+        try await observe("intermediate fold before reversal") {
+            store.testingOverlay.flight != nil && (0.25...0.72).contains(store.testingOverlay.testProgress)
+        }
         let before=store.testingOverlay.testProgress
         guard let preview=store.testingOverlay.flight else {fatalError("missing reverse flight")}
         click(dot,x:32,y:20)
-        try await Task.sleep(for:.milliseconds(45))
+        try await observe("reversed motion") {
+            store.testingOverlay.flight === preview && store.testingOverlay.testProgress>before
+        }
         precondition(store.testingOverlay.flight === preview && store.testingOverlay.testProgress>before)
-        try await Task.sleep(for:.milliseconds(350))
+        try await observe("reversal complete") {store.testingOverlay.flight==nil && panel.isVisible}
         precondition(panel.isVisible && !store.collapsed && dot.isVisible && store.testingOverlay.flight==nil)
         print("PASS second tap reverses the same in-flight view and restores live cards")
         store.testingOverlay.reduceMotion=true
@@ -591,10 +643,63 @@ private struct JobTests {
             precondition(digits(a,12,running:true) != digits(b,12,running:true))
             precondition(digits(12,a,running:false) != digits(12,b,running:false))
         }
-        print("PASS rendered counts for live, completed and paired work at 64 × 49 pt")
+        func badgePixels(_ n:Int, flipped:Bool) -> [Bool] {
+            let model = WorkSignals([asyncExample(n),asyncExample(0,.ended)])
+            let renderer=ImageRenderer(content:WorkThought(signals:model,tail:.init(left:!flipped,up:flipped),hover:false))
+            renderer.scale=2
+            let image=NSBitmapImageRep(cgImage:renderer.cgImage!)
+            precondition(image.pixelsWide == 128 && image.pixelsHigh == 98)
+            var orange=0, green=0, red=0
+            var digits=[Bool]()
+            let trailingX = flipped ? (n < 10 ? 40 : 52) : 124
+            for x in 0..<image.pixelsWide {
+                for y in 0..<image.pixelsHigh {
+                    guard let c=image.colorAt(x:x,y:y)?.usingColorSpace(.sRGB), c.alphaComponent>0.8 else {continue}
+                    let r=c.redComponent, g=c.greenComponent, b=c.blueComponent
+                    if r>0.65 && g>0.22 && g<0.55 && b<0.18 { orange+=1 }
+                    if g-r>0.22 { green+=1 }
+                    if r-g>0.3 && b>0.23 { red+=1 }
+                    if (3..<18).contains(trailingX-x) && (flipped ? 21..<39:6..<24).contains(y) {
+                        digits.append(r>0.9 && g>0.9 && b>0.9)
+                    }
+                }
+            }
+            precondition(orange>80 && green>12 && red>12 && digits.contains(true))
+            return digits
+        }
+        for flipped in [true,false] {
+            precondition(badgePixels(1,flipped:flipped) != badgePixels(8,flipped:flipped))
+            precondition(badgePixels(11,flipped:flipped) != badgePixels(18,flipped:flipped))
+        }
+        print("PASS rendered 64 × 49 pt live, done and pending counters, both bubble corners")
+    }
+
+    private static func asyncExample(_ count:Int, _ state:DarlingJobStatus = .running) -> DarlingJob {
+        DarlingJob(id:"thr_async",turn:"1",project:"示例",status:state,updated:.now,
+                   start:nil,end:state.terminal ? .now:nil,duration:nil,pendingQuestions:count)
     }
 
     private static func checkWorkSignals() {
+        let open = asyncExample(2)
+        let alone = WorkSignals([open])
+        precondition(alone.primary == .waiting && alone.leading == .working && alone.cornerAlert)
+        precondition(alone.waiting == 2 && alone.active == 1 && alone.label == "待回答 2，工作中 1")
+        let combined = WorkSignals([open,asyncExample(1,.waiting),asyncExample(0,.ended)])
+        precondition(combined.active == 1 && combined.waiting == 4 && combined.ended == 1 && combined.showsDone)
+        precondition(combined.label == "待回答 3，等你确认 1，工作中 1，本轮结束 1")
+        precondition(DarlingJobFilter.active.includes(open) && DarlingJobFilter.waiting.includes(open))
+        precondition(!DarlingJobFilter.waiting.includes(asyncExample(0)))
+        precondition(!DarlingJobFilter.waiting.includes(asyncExample(2,.ended)))
+        var changes = DarlingJobChanges()
+        let now = Date()
+        precondition(changes.receive([asyncExample(0)],now:now) == nil)
+        precondition(changes.receive([asyncExample(1)],now:now) == "waiting")
+        precondition(changes.receive([asyncExample(1,.thinking)],now:now) == nil)
+        precondition(changes.receive([open],now:now) == "waiting")
+        precondition(changes.receive([asyncExample(1)],now:now) == nil)
+        precondition(changes.receive([asyncExample(0)],now:now) == nil)
+        precondition(changes.receive([open],now:now.addingTimeInterval(35)) == nil)
+        print("PASS ongoing task with async questions, approval coexistence, combined filters and no trigger on dismissal")
         for state:DarlingJobStatus in [.running,.thinking,.reviewing,.waiting] {
             let single=signal([state])
             precondition(single.primary == (state == .waiting ? .waiting:.working) && !single.showsDone)
@@ -667,18 +772,26 @@ private struct JobTests {
         checkInk(paired:false)
         try export(dot,as:"jobs-bubble-working")
         print("PASS completed signal expires beside active work without new poll, bubble stays folded")
-        store.collapsed=false
         store.testingOverlay.reduceMotion=false
+        store.collapsed=false
+        try await observe("expanded before expiry test") {
+            store.testingOverlay.flight == nil && store.testingPanel?.isVisible == true
+        }
         let ends = Int(Date().timeIntervalSince1970 * 1000) - 58800
         exec(history,"UPDATE thread_turns SET status='completed', completed_at=\(ends) WHERE status != 'failed';")
         store.petFrame={CGRect(x:400,y:180,width:200,height:280)}
         store.refresh()
-        try await Task.sleep(for:.milliseconds(350))
+        try await observe("completed card and bubble") {
+            store.testingPanel?.isVisible == true && store.testingBubble?.isVisible == true &&
+                !store.foreground.isEmpty && WorkSignal(store.foreground) == WorkSignal.done
+        }
         precondition(!store.foreground.isEmpty && store.testingPanel?.isVisible == true)
         precondition(store.testingBubble?.isVisible == true && WorkSignal(store.foreground)==WorkSignal.done)
         try export(store.testingBubble!,as:"jobs-bubble-ended")
         let poll = store.updated
-        try await Task.sleep(for:.milliseconds(1320))
+        try await observe("expired before next poll", within: 2.5) {
+            store.foreground.isEmpty && store.testingPanel?.isVisible == false && store.testingBubble?.isVisible == false
+        }
         precondition(store.foreground.isEmpty && store.testingPanel?.isVisible == false && store.testingBubble?.isVisible == false && store.updated == poll)
         print("PASS expired cards and idle panel disappear before next three-second poll")
     }

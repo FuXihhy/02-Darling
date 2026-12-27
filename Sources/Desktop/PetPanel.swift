@@ -6,6 +6,27 @@ import Combine
     let pet: PetControls
     let desktop: Bool
     var showHome:(() -> Void)?
+    var openOrbit:((CGPoint)->Void)?
+    var orbitDrag:((CGPoint)->Void)?
+    var orbitRelease:((CGPoint)->Void)?
+    var closeOverlay:(()->Void)?
+    var orbitOpen:(()->Bool)?
+    private var menuPress=false
+    private var hint:OrbitChoice?
+    private var hintTime=0.0
+    private var hintSource=SIMD3<Double>.zero
+    private func response(at time:Double) -> SIMD3<Double> {
+        let t=min(1,max(0,(time-hintTime)/0.14))
+        var aim=SIMD3<Double>.zero
+        if let hint {aim[hint.rawValue]=1}
+        return hintSource + (aim-hintSource)*(t*t*(3-2*t))
+    }
+    func respondToMenu(_ choice:OrbitChoice?) {
+        guard hint != choice else {return}
+        let now=ProcessInfo.processInfo.systemUptime
+        hintSource=response(at:now)
+        hintTime=now;hint=choice;invalidate()
+    }
     private var gestureHeight:Double?
     private var breathingFrames=[Int:CGImage]()
     private var cachedSize=CGSize.zero
@@ -29,6 +50,11 @@ import Combine
     private var hover = HeadHover()
     private var lastSchedule: HoverSchedule?
     var onHover: ((HeadHover.Change) -> Void)?
+    var onPetting: (() -> Void)?
+    var permitsAside: Bool {
+        !paused && !down && !grabbed && !menuPress && placement == nil &&
+            orbitOpen?() != true && NSEvent.pressedMouseButtons == 0
+    }
     private func cancelHover() {
         if hover.cancel() == .dismiss { onHover?(.dismiss) }
     }
@@ -43,7 +69,7 @@ import Combine
             if change != .none { onHover?(change) }
             return
         }
-        guard pet.hoverTalk, !pet.pass, pet.visible, !pet.presenting, !paused,
+        guard pet.hoverTalk, !pet.pass, pet.visible, !pet.presenting, !paused, orbitOpen?() != true,
               !down, !pressed, placement == nil, time >= ignoreStrokeUntil,
               !pet.playlist, pet.now != .pat, pet.now != .lifted, pet.now != .land,
               pet.now != .sleepy, pet.now?.isWake != true, pet.now?.isRun != true else {
@@ -63,7 +89,7 @@ import Combine
         ignoreStrokeUntil=ProcessInfo.processInfo.systemUptime+0.3
     }
     func trace(_ pos:CGPoint, time:Double, pressed:Bool, motion:Bool) {
-        guard placement == nil, !down, !pressed, motion, time>=ignoreStrokeUntil, (!pet.playlist || pet.sleeping(at:time)),
+        guard placement == nil, !down, !pressed, motion, orbitOpen?() != true, time>=ignoreStrokeUntil, (!pet.playlist || pet.sleeping(at:time)),
               !pet.presenting, !pet.pass, pet.now != .pat, pet.now != .lifted,pet.now != .land,
               bounds.contains(pos) else {stroke.clear();return}
         let raw=landmark(pos)
@@ -74,6 +100,7 @@ import Combine
         if stroke.move(x:pos.x,time:time,distance:distance) {
             ignoreStrokeUntil=time+1.5
             pet.play(.pat,at:time,touchX:q.x)
+            onPetting?()
         }
     }
     var paused = false
@@ -114,7 +141,7 @@ import Combine
     private var lastFrameImage:CGImage?
     private var candy=CGPoint(x:741,y:581)
     private func updateHit(_ w:NSWindow,at pos:CGPoint) {
-        guard desktop,!down,placement == nil else {return}
+        guard desktop,!down,!menuPress,placement == nil else {return}
         let hit=lastFrameImage.map { Illustration.hit($0,at:pos,in:bounds) }
             ?? (bounds.contains(pos) && Illustration.shared.contains(landmark(pos)))
         let ignore=pet.pass || !hit
@@ -144,6 +171,19 @@ import Combine
         if window?.isVisible == true && !paused { schedule(1.0/40) }
     }
     func pause(_ flag:Bool) { paused=flag;if flag {cancelHover();stroke.clear();timer?.invalidate();timer=nil} else {invalidate()} }
+    func resumeFromFlight(_ pose:PetPose) {
+        // If a departure was reversed mid-animation, ease from the exact
+        // original expression, even when the original routine has stopped.
+        handoff=PoseHandoff()
+        var start=pose
+        start.time=ProcessInfo.processInfo.systemUptime
+        start.leaving=Motion(pose)
+        start.previousWeight=1
+        eyes=pose.glance
+        _=handoff.sample(start,start:pet.start-1,animated:true)
+        pause(false)
+        displayIfNeeded()
+    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window==nil {cancelHover();timer?.invalidate();timer=nil}
@@ -216,7 +256,7 @@ import Combine
         if adjust { eyes.x+=(goal.x-eyes.x)*rate;eyes.y+=(goal.y-eyes.y)*rate }
         let breathing=pet.breathing && isIdle
         let blinking=pet.isBlinking(time) && isIdle
-        let playing=pet.now != nil || blinking || handoff.isSettling
+        let playing=pet.now != nil || blinking || handoff.isSettling || time-hintTime<0.43
         // Always clear the last eyelid frame, even after a delayed timer tick
         // with breathing disabled.
         let finishBlink=wasBlinking && !blinking
@@ -244,7 +284,22 @@ import Combine
             pose.carry=swing.sample(at:time)
             if grabbed {pose.sampledBreath=heldBreath}
         }
-        return handoff.sample(pose,start:pet.start,animated:isIdle && placement == nil)
+        // Static idle suppresses spontaneous motion. A manually started
+        // gesture still needs a smooth stop unless Reduce Motion is on.
+        let blend = placement == nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        var sampled=handoff.sample(pose,start:pet.start,animated:blend)
+        if blend, desktop, pet.now == nil, hint != nil || time-hintTime<0.16 {
+            let h=response(at:time)
+            let nod=h.y*sin(.pi*min(1,max(0,(time-hintTime)/0.38)))
+            var m=Motion(sampled)
+            m.cheeks += 0.52*h.x
+            m.headTilt += -0.062*h.x + 0.054*nod - 0.082*h.z
+            m.ribOffset += 16*nod
+            m.look.y += 0.40*nod-0.63*h.z
+            m.look.x += (window?.frame.midX ?? 0) < (window?.screen?.visibleFrame.midX ?? 0) ? 0.62*h.z : -0.62*h.z
+            sampled.leaving=m;sampled.previousWeight=1
+        }
+        return sampled
     }
     override func updateLayer() {
         guard desktop, placement == nil, let layer, let w=window else {return}
@@ -342,6 +397,7 @@ import Combine
     }
     func cancelInput() {
         held?.cancel();tap?.cancel()
+        menuPress=false
         down=false;grabbed=false
         swing=CarrySwing();heldBreath=nil
         cancelStroke()
@@ -354,7 +410,8 @@ import Combine
         cancelStroke()
         if !desktop {pet.play(.wink);return}
         guard let w=window else{return}
-        if event.modifierFlags.contains(.control) { openHome();return }
+        if event.modifierFlags.contains(.control) {openMenu(event);return}
+        closeOverlay?()
         tap?.cancel();down=true;grabbed=false
         holding?(true)
         pointerStart=w.convertPoint(toScreen:event.locationInWindow)
@@ -368,6 +425,7 @@ import Combine
         held=hold;DispatchQueue.main.asyncAfter(deadline:.now()+0.29,execute:hold)
     }
     override func mouseDragged(with event:NSEvent) {
+        if menuPress {rightMouseDragged(with:event);return}
         guard desktop,down,!pet.frozen,let w=window else{return}
         let p=w.convertPoint(toScreen:event.locationInWindow)
         let dx=p.x-pointerStart.x,dy=p.y-pointerStart.y
@@ -378,6 +436,7 @@ import Combine
         drag?(pointerStart,p,home)
     }
     override func mouseUp(with event:NSEvent) {
+        if menuPress {rightMouseUp(with:event);return}
         guard desktop,down else{return}
         held?.cancel();down=false;holding?(false)
         if grabbed {
@@ -406,18 +465,30 @@ import Combine
         }
         tap=job;DispatchQueue.main.asyncAfter(deadline:.now()+NSEvent.doubleClickInterval,execute:job)
     }
-    private func openHome() {
-        guard desktop else {return}
+    private func openMenu(_ event:NSEvent) {
+        guard desktop,let w=window else {return}
         tap?.cancel();held?.cancel()
         holding?(false)
         cancelStroke()
         if grabbed {dropSwing();finishedDrag?(pointerStart,.zero)}
         grabbed=false;down=false
-        showHome?()
+        menuPress=true
+        openOrbit?(w.convertPoint(toScreen:event.locationInWindow))
     }
-    override func rightMouseDown(with event:NSEvent) {openHome()}
+    override func rightMouseDown(with event:NSEvent) {openMenu(event)}
+    override func rightMouseDragged(with event:NSEvent) {
+        guard menuPress,let w=window else {return}
+        orbitDrag?(w.convertPoint(toScreen:event.locationInWindow))
+    }
+    override func rightMouseUp(with event:NSEvent) {
+        guard menuPress,let w=window else {return}
+        menuPress=false
+        orbitRelease?(w.convertPoint(toScreen:event.locationInWindow))
+        lastLocation=CGPoint(x:-1,y:-1)
+    }
     override func magnify(with event:NSEvent) {
         guard desktop, !down else {super.magnify(with:event);return}
+        closeOverlay?()
         cancelStroke()
         if event.phase == .began || gestureHeight == nil {gestureHeight=pet.height}
         let initial=gestureHeight ?? pet.height
@@ -503,9 +574,11 @@ struct PetPreview:NSViewRepresentable {
         center.addObserver(self,selector:#selector(occlusion),name:NSWindow.didChangeOcclusionStateNotification,object:self)
     }
     @objc private func occlusion(){surface.pause(!isVisible || !occlusionState.contains(.visible))}
-    @objc private func spaceChanged(){sync();occlusion()}
-    @objc private func sleeping(){interrupt();surface.pause(true)}
-    @objc private func recheck(){oldHeight=0;sync();surface.pause(!isVisible)}
+    var clearTransientWindows:(()->Void)?
+    @objc private func spaceChanged(){clearTransientWindows?();sync();occlusion()}
+    @objc private func sleeping(){clearTransientWindows?();interrupt();surface.pause(true)}
+    @objc private func recheck(){clearTransientWindows?();oldHeight=0;sync();surface.pause(!isVisible)}
+    func prepareFlight(){interrupt();surface.cancelInput()}
     func resetPosition(){interrupt();pet.edge=nil;pet.lastPosition=nil;oldHeight=0;pet.pass=false;pet.visible=true;sync()}
     func sync() {
         let fullScreen=NSApp.currentSystemPresentationOptions.contains(.fullScreen)
@@ -515,11 +588,12 @@ struct PetPreview:NSViewRepresentable {
         if (moving || freeGrab != nil) && (hide || pet.frozen || pet.pass || !pet.peekEnabled || oldHeight != pet.height) {
             interrupt()
         }
-        if hide {if isVisible {orderOut(nil);onMove?()};surface.pause(true);return}
+        if hide {if isVisible {surface.closeOverlay?();orderOut(nil);onMove?()};surface.pause(true);return}
         if !pet.peekEnabled && pet.edge != nil {
             pet.edge=nil;oldHeight=0
         }
         if oldHeight != pet.height {
+            surface.closeOverlay?()
             surface.cancelStroke()
             let priorScreen=pet.lastPosition.flatMap{pos in NSScreen.screens.first{$0.frame.contains(pos)}}
             let box=(oldHeight>0 ? screen:priorScreen)?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x:0,y:0,width:1280,height:760)
@@ -544,7 +618,7 @@ struct PetPreview:NSViewRepresentable {
         let desired:NSWindow.Level=pet.inFront ? .floating:.normal
         let updateAnchor=level != desired || !isVisible
         if level != desired {level=desired}
-        if pet.pass {ignoresMouseEvents=true}
+        if pet.pass {surface.closeOverlay?();ignoresMouseEvents=true}
         if !isVisible {orderFrontRegardless();surface.pause(false)}
         if updateAnchor {onMove?()}
         surface.invalidate()

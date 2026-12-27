@@ -3,6 +3,8 @@ import AppKit
 
 @MainActor func runChecks() throws {
     LoginTests.main()
+    try checkCompanionMemory()
+    try checkCompanion()
     let fm=FileManager.default
     let root=fm.temporaryDirectory.appendingPathComponent("02-QA-"+UUID().uuidString,isDirectory:true)
     try fm.createDirectory(at:root,withIntermediateDirectories:true)
@@ -13,8 +15,19 @@ import AppKit
     app.connect()
     app.configureEditMenu()
     precondition(!app.ambient.soundActive && !app.jobs.enabled && app.planner.notes.isEmpty)
-    precondition(DarlingApp.menuIcon().tiffRepresentation != nil)
     let prefs=UserDefaults(suiteName:"local.darling.test."+root.lastPathComponent)!
+    let icon=DarlingApp.menuIcon()
+    precondition(icon.isTemplate && icon.size.height<=18 && icon.tiffRepresentation != nil)
+    precondition(!app.pet.showMenuBarIcon && app.status == nil)
+    app.pet.showMenuBarIcon=true
+    guard let tray=app.status else {preconditionFailure("Missing menu item")}
+    precondition(tray.button?.image?.isTemplate == true && tray.menu?.delegate === app)
+    precondition(tray.menu?.items.contains{$0.title=="召回02"} == true)
+    app.pet.showMenuBarIcon=true
+    precondition(app.status === tray && PetControls(prefs).showMenuBarIcon)
+    app.pet.showMenuBarIcon=false
+    precondition(app.status == nil && !PetControls(prefs).showMenuBarIcon)
+    print("PASS menu icon absent by default, opt-in, template, one item, menu actions and saved opt-out")
     precondition(app.pet.breathing)
     app.pet.breathing=false
     let off=PetControls(prefs)
@@ -37,6 +50,7 @@ import AppKit
     precondition(win.level == .normal && !win.collectionBehavior.contains(.canJoinAllSpaces) && !win.collectionBehavior.contains(.moveToActiveSpace))
     let view=win.contentView!
     let output=URL(fileURLWithPath:fm.currentDirectoryPath).appendingPathComponent("Preview")
+    try fm.createDirectory(at:output.appendingPathComponent("31"),withIntermediateDirectories:true)
     func rest(_ seconds:Double=0.23) { RunLoop.main.run(until:Date().addingTimeInterval(seconds)) }
     func capture(_ target:NSView,_ name:String) throws {
         target.layoutSubtreeIfNeeded()
@@ -50,17 +64,21 @@ import AppKit
     app.planner.addReminder(title:"完成当天的阅读计划",date:Date().addingTimeInterval(3700),link:nil)
     let note=app.planner.notes[0].id
     let expected=app.planner.entries.count
-    app.jobs.onReminder?("检查运行结果",Date().addingTimeInterval(9100),URL(string:"codex://threads/local-test"))
+    app.jobs.onReminder?("检查运行结果",Date().addingTimeInterval(9100),URL(string:"codex://threads/local-test"),[17,60])
     precondition(app.planner.entries.count==expected+1)
     app.planner.flush()
     let copy=PlannerStore(directory:root)
     precondition(copy.entries.count==expected+1 && copy.linked(note) != nil)
+    precondition(copy.entries.first { $0.link?.absoluteString=="codex://threads/local-test" }?.offsets == [17,60])
     print("PASS isolated project reminder, notes and calendar restore")
     app.panel.alphaValue=0
     app.pet.visible=true
     app.panel.sync()
     precondition(app.panel.isVisible && !app.panel.canBecomeKey)
     try checkHover(app)
+    try checkOrbit(app)
+    try checkFlight(app)
+    checkBoarding()
     for (theme,pages) in [("light",SectionID.allCases),("dark",[.pet,.planner,.notes])] {
         let scheme:NSAppearance.Name=theme=="light" ? .aqua:.darkAqua
         win.appearance=NSAppearance(named:scheme)
@@ -83,15 +101,24 @@ import AppKit
     let right=NSEvent.mouseEvent(with:.rightMouseDown,location:CGPoint(x:103,y:156),modifierFlags:[],timestamp:1,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1)!
     app.nav.tab = .notes
     desktop.rightMouseDown(with:right)
+    precondition(app.orbit.isOpen && app.nav.tab == .notes)
+    let home=app.panel.convertPoint(fromScreen:app.orbit.center(of:.home)!)
+    desktop.rightMouseDragged(with:NSEvent.mouseEvent(with:.rightMouseDragged,location:home,modifierFlags:[],timestamp:1.3,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1)!)
+    desktop.rightMouseUp(with:NSEvent.mouseEvent(with:.rightMouseUp,location:home,modifierFlags:[],timestamp:1.4,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:0)!)
+    precondition(!app.orbit.isOpen)
     precondition(app.nav.tab == .pet && win.isVisible && app.mainWindow === win)
     win.close()
     precondition(!win.isVisible && app.panel.isVisible)
     let ctrl=NSEvent.mouseEvent(with:.leftMouseDown,location:CGPoint(x:103,y:156),modifierFlags:[.control],timestamp:2,windowNumber:app.panel.windowNumber,context:nil,eventNumber:3,clickCount:1,pressure:1)!
     app.nav.tab = .planner
     desktop.mouseDown(with:ctrl)
+    precondition(app.orbit.isOpen && app.nav.tab == .planner && !win.isVisible)
+    desktop.mouseUp(with:ctrl)
+    precondition(app.orbit.isOpen)
+    app.orbit.release(at:app.orbit.center(of:.home)!)
     precondition(win.isVisible && app.mainWindow === win && app.nav.tab == .pet)
     win.orderOut(nil)
-    print("PASS right-click and control-click show the same main window directly; 6 tray actions, no submenu")
+    print("PASS actual right-drag and Control-click open the ring, workbench reuses one normal window, tray remains flat")
     checkWorkAvatar(app,win)
     let edge=app.panel.frame.maxX
     for (input,expected) in [(20,120),(160,160),(242,242),(360,360),(480,480),(999,520),(160,160)] {
@@ -187,6 +214,18 @@ import AppKit
     let restored = PlannerStore(directory: root)
     precondition(restored.note(fresh.id)?.pinned == true && restored.note(fresh.id)?.frame == sticky.frame &&
                  restored.note(fresh.id)?.text.contains("带伞") == true)
+    sticky.appearance=NSAppearance(named:.aqua)
+    rest()
+    try capture(sticky.contentView!, "31/quick-note")
+    sticky.appearance=NSAppearance(named:.darkAqua)
+    precondition(sticky.minSize == NSSize(width:265,height:205))
+    sticky.setFrame(NSRect(origin:sticky.frame.origin,size:sticky.minSize), display:true)
+    editor.insertText(String(repeating:"\n再多写一行",count:20)+"\n最后一行",replacementRange:editor.selectedRange())
+    rest()
+    editor.scrollToEndOfDocument(nil)
+    rest()
+    try capture(sticky.contentView!, "31/quick-note-compact")
+    precondition(sticky.minSize == sticky.frame.size && editor.string.hasSuffix("最后一行") && editor.visibleRect.height > 20)
     app.planner.pin(fresh.id, false)
     app.planner.testingPanel = false
     print("PASS double-click, discard unused sticky without a record, first Chinese input saves the same editor and frame")
@@ -200,6 +239,18 @@ import AppKit
     precondition(!app.panel.isVisible && app.planner.hidden && app.jobs.suppressOverlay)
     app.pet.presenting=false
     precondition(app.panel.isVisible && !app.planner.hidden && !app.jobs.suppressOverlay)
+    for state in ["normal","hidden","pass","presenting"] {
+        win.close()
+        app.nav.tab = .notes
+        app.pet.visible = state != "hidden"
+        app.pet.pass = state == "pass"
+        app.pet.presenting = state == "presenting"
+        precondition(app.applicationShouldHandleReopen(NSApp,hasVisibleWindows:app.panel.isVisible))
+        precondition(app.nav.tab == (state=="normal" ? .notes : .pet) && win.isVisible && app.status == nil)
+        precondition(app.pet.visible == (state != "hidden") && app.pet.pass == (state == "pass") && app.pet.presenting == (state == "presenting"))
+    }
+    app.pet.presenting=false
+    print("PASS reopen without menu restores access, respects hidden, click-through and presentation states")
     win.close()
     precondition(app.panel.isVisible && !app.applicationShouldTerminateAfterLastWindowClosed(NSApp))
     app.pet.visible=false
@@ -210,9 +261,18 @@ import AppKit
     // Exercise the real host wiring with fixture cards and process-local clicks.
     // previewCards bypasses polling so no local Codex conversation is opened.
     let jobs=app.jobs
+    func waitForOverlay(_ stage:String, _ ready:()->Bool) {
+        let limit = Date(timeIntervalSinceNow:1.5)
+        while !ready(), Date() < limit {
+            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01))
+        }
+        precondition(ready(),"Timed out waiting for " + stage)
+    }
     jobs.previewCards(showPanel:true)
     defer {jobs.stop();home.orderOut(nil)}
-    RunLoop.main.run(until:Date(timeIntervalSinceNow:0.25))
+    waitForOverlay("first work layout") {
+        jobs.testingPanel?.isVisible == true && jobs.testingBubble?.isVisible == true
+    }
     guard let panel=jobs.testingPanel,let bubble=jobs.testingBubble else {fatalError("Missing isolated work overlay")}
     let expanded=panel.frame, dot=bubble.frame, cards=jobs.visibleCards.map(\.id)
     precondition(!home.isVisible && !cards.isEmpty && panel.isVisible && bubble.isVisible)
@@ -233,6 +293,35 @@ import AppKit
         precondition(jobs.testingBubble === bubble && bubble.isVisible && bubble.frame == dot && jobs.visibleCards.map(\.id) == cards)
     }
     print("PASS work avatar reopens the same home and returns from another tab, preserving floating cards and bubble")
+    home.orderOut(nil)
+    let mood=app.pet.mood
+    jobs.collapsed=true
+    waitForOverlay("fully collapsed cards") {
+        !panel.isVisible && jobs.testingOverlay.flight == nil && bubble.isVisible
+    }
+    let responder=HoverSpeaker()
+    var activated=false
+    for _ in 0..<110 {
+        responder.interact(to:app.panel,planner:app.planner,jobs:jobs)
+        if let view=responder.window?.contentView as? HoverBubble,view.line.opensWork {
+            precondition(view.line.calendarDay==nil && view.accessibilityPerformPress())
+            activated=true
+            break
+        }
+    }
+    precondition(activated && !jobs.collapsed && responder.window==nil)
+    waitForOverlay("reopened cards") {
+        panel.isVisible && jobs.testingOverlay.flight == nil && !jobs.collapsed
+    }
+    app.setVisible(false)
+    app.trip.advance(at:ProcessInfo.processInfo.systemUptime+5)
+    RunLoop.main.run(until:Date(timeIntervalSinceNow:0.18))
+    precondition(!app.panel.isVisible && panel.isVisible && jobs.visibleCards.map(\.id)==cards)
+    app.setVisible(true)
+    app.trip.advance(at:ProcessInfo.processInfo.systemUptime+5)
+    app.closeOverlay()
+    app.pet.mood=mood
+    print("PASS spoken shortcut expands existing work overlay, hiding the pilot preserves the cards")
 }
 
 // Render into a private, never-ordered panel. Strokes at the old forehead

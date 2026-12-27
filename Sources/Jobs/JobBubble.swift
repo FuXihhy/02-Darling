@@ -61,7 +61,7 @@ struct JobBubblePlacement {
 enum WorkSignal: Equatable {
     case working, waiting, done, failed, paused
     init(_ cards: [DarlingJob]) {
-        if cards.contains(where: { $0.status == .waiting }) { self = .waiting }
+        if cards.contains(where: { $0.needsAttention }) { self = .waiting }
         else if cards.contains(where: { $0.status.active }) { self = .working }
         else if cards.first?.status == .failed { self = .failed }
         else if cards.first?.status == .interrupted { self = .paused }
@@ -100,14 +100,15 @@ enum WorkSignal: Equatable {
 /// rows, which may all be pinned while another conversation is still running.
 struct WorkSignals: Equatable {
     let primary: WorkSignal
-    let active, waiting, ended: Int
+    let active, waiting, questions, ended: Int
     let failed, interrupted: Int
     init(_ cards: [DarlingJob]) {
         primary = WorkSignal(cards)
         var counts: [DarlingJobStatus:Int] = [:]
         for job in cards {counts[job.status,default:0] += 1}
         active = (counts[.running] ?? 0) + (counts[.thinking] ?? 0) + (counts[.reviewing] ?? 0)
-        waiting = counts[.waiting] ?? 0
+        waiting = cards.reduce(0) { $0 + $1.attentionCount }
+        questions = waiting - (counts[.waiting] ?? 0)
         ended = counts[.ended] ?? 0
         failed = counts[.failed] ?? 0
         interrupted = counts[.interrupted] ?? 0
@@ -127,15 +128,17 @@ struct WorkSignals: Equatable {
     }
     var showsDone: Bool { ended > 0 && leading != .done }
     var label: String {
-        let groups:[(WorkSignal,Int)] = [(.waiting,waiting),(.working,active),(.done,ended),(.failed,failed),(.paused,interrupted)]
-        return groups.compactMap { signal,n in
-            n > 0 ? "\(signal.label) \(n)" : nil
+        let groups:[(String,Int)] = [("待回答",questions), (WorkSignal.waiting.label, waiting-questions),
+                                     (WorkSignal.working.label,active),(WorkSignal.done.label,ended),
+                                     (WorkSignal.failed.label,failed),(WorkSignal.paused.label,interrupted)]
+        return groups.compactMap { title,n in
+            n > 0 ? "\(title) \(n)" : nil
         }.joined(separator:"，")
     }
 }
 
 /// The numbers are attached to their glyphs; no extra window or hit area.
-/// Two two-digit totals fit inside the same 64 × 49 point control.
+/// A third digit is possible when both local sources are connected.
 struct WorkThought: View {
     let signals:WorkSignals
     let tail:JobBubblePlacement.Tail
@@ -145,6 +148,17 @@ struct WorkThought: View {
     private var paired:Bool { signals.showsDone }
     private var extraDigits:Int {
         (signals.leadingCount>9 ? 1:0) + (paired && signals.ended>9 ? 1:0)
+    }
+    private var metrics: (font: CGFloat, icon: CGFloat, dot: CGFloat) {
+        if max(signals.leadingCount, signals.ended) >= 100 {
+            return paired ? (9, 8, 2.3) : (11, 13, 3.6)
+        }
+        if !paired { return (13, 15, 4.4) }
+        switch extraDigits {
+        case 0: return (12, 12, 3.25)
+        case 1: return (11.5, 11, 3.1)
+        default: return (10.5, 9.5, 2.65)
+        }
     }
 
     var body: some View {
@@ -176,18 +190,33 @@ struct WorkThought: View {
             .fixedSize()
             .position(x:32,y:baseY+0.6)
             .animation(reduced ? nil:.easeInOut(duration:0.19),value:signals)
-            Image(systemName:signals.cornerAlert ? "exclamationmark.circle.fill":"sparkle")
-                .font(.system(size:signals.cornerAlert ? 12:11,weight:.bold))
-                .foregroundStyle(signals.cornerAlert ? swatch(0xc56706):color)
-                .padding(1).background(.white,in:Circle())
-                .position(x:tail.left ? 53:11,y:baseY-(paired ? 11.8:11))
+            if signals.cornerAlert {
+                let width: CGFloat = signals.waiting < 10 ? 18 : (signals.waiting < 100 ? 24 : 29)
+                HStack(spacing:1) {
+                    Image(systemName:signals.questions > 0 ? "questionmark":"exclamationmark")
+                        .font(.system(size:8,weight:.black))
+                    Text(signals.waiting > 99 ? "99+" : String(signals.waiting))
+                        .font(.system(size:9.5,weight:.heavy,design:.rounded)).monospacedDigit()
+                        .contentTransition(reduced ? .identity:.numericText(value:Double(signals.waiting)))
+                }
+                .foregroundStyle(Color.white)
+                .frame(width:width,height:12.5)
+                .background(swatch(0xc35c07),in:Capsule())
+                .overlay(Capsule().stroke(.white,lineWidth:1))
+                .position(x:tail.left ? 62-width/2 : 2+width/2,y:baseY-13.1)
+            } else {
+                Image(systemName:"sparkle")
+                    .font(.system(size:11,weight:.bold))
+                    .foregroundStyle(color)
+                    .padding(1).background(.white,in:Circle())
+                    .position(x:tail.left ? 53:11,y:baseY-(paired ? 11.8:11))
+            }
         }
         .frame(width:JobBubblePlacement.size.width,height:JobBubblePlacement.size.height)
         .shadow(color:swatch(0x5c1d32).opacity(0.19),radius:1.25,y:1)
     }
     private func counter(_ signal:WorkSignal,_ count:Int) -> some View {
-        let typeSize:CGFloat = paired ? (extraDigits==0 ? 12:extraDigits==1 ? 11.5:10.5):13
-        let icon:CGFloat = paired ? (extraDigits==0 ? 12:extraDigits==1 ? 11:9.5):15
+        let (typeSize, icon, _) = metrics
         return HStack(spacing:paired ? (extraDigits==2 ? 1.0:1.5):4) {
             if signal == .working {
                 if reduced {
@@ -214,7 +243,7 @@ struct WorkThought: View {
         }.foregroundStyle(signal.tint)
     }
     private func dots(phase:Double?) -> some View {
-        let diameter:CGFloat = paired ? (extraDigits==0 ? 3.25:extraDigits==1 ? 3.1:2.65):4.4
+        let diameter = metrics.dot
         return HStack(spacing:paired ? (extraDigits==2 ? 1.0:1.25):2.5) {
             ForEach(0..<3,id:\.self) { n in
                 let t=min(1,max(0,((phase ?? 0)-Double(n)*0.16)/0.58))

@@ -12,6 +12,21 @@ shopt -s nullglob
 sources=("$src"/{Illustration,Performance,Gestures}.swift "$src"/Motion*.swift "$src"/Rig*.swift)
 shasum -a 256 "${sources[@]}" Art/Style-Study-01/B-anime.png Tests/Playback.swift >"$scratch/inputs.txt"
 swiftc "${opts[@]}" -O "${sources[@]}" Tests/Playback.swift -o "$scratch/playback"
+if [[ "${1:-}" == "--flight" ]]; then
+  "$scratch/playback" "$scratch/flight.mp4" --flight | tee "$scratch/flight.txt"
+  mv "$scratch"/flight.{mp4,txt} "$out/"
+  mv "$scratch/inputs.txt" "$out/flight-inputs.txt"
+  exit 0
+fi
+if [[ "${1:-}" == "--daily" ]]; then
+  for mode in daily switches; do
+    "$scratch/playback" "$scratch/$mode.mp4" "--$mode" | tee "$scratch/$mode.txt"
+    mv "$scratch/$mode.mp4" "$out/$mode.mp4"
+    mv "$scratch/$mode.txt" "$out/$mode.txt"
+  done
+  mv "$scratch/inputs.txt" "$out/daily-inputs.txt"
+  exit 0
+fi
 if [[ "${1:-}" == "--nap" || "${1:-}" == "--wake" ]]; then
   "$scratch/playback" "$scratch/nap.mp4" --nap | tee "$scratch/nap.txt"
   mv "$scratch/nap.mp4" "$out/nap.mp4"

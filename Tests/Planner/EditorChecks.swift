@@ -166,6 +166,11 @@ func checkEditor19() throws {
     precondition(reload.event(past.id)?.offsets == [] && reload.event(series.id)?.date == date(1, 4, 12, 15))
     precondition(PlannerLink.url("file:///tmp/test%20a")?.path == "/tmp/test a")
     precondition(PlannerLink.url("codex://threads/example")?.scheme == "codex")
+    precondition(PlannerLink.url("darling-job://antigravity") == AntigravityApp.link)
+    for invalid in ["darling-job://antigravity/open", "darling-job://antigravity?command=run",
+                    "darling-job://other", "antigravity://open?prompt=test"] {
+        precondition(PlannerLink.url(invalid) == nil)
+    }
     precondition(PlannerLink.url("https://") == nil && PlannerLink.url("http:///missing") == nil)
     print("PASS rejected incomplete URL, corrected and saved original draft, file and Codex schemes, reloaded from disk")
 
@@ -209,16 +214,25 @@ func checkEditor19() throws {
     model.schedule(note, for: jan)
     var closed = false
     win.contentView = nil
-    win.setContentSize(CGSize(width: 310, height: 537))
+    win.setContentSize(CGSize(width: 310, height: 544))
     win.contentView = NSHostingView(rootView: NoteReminderEditor(store: model, id: note) { closed = true }
-        .frame(width: 310, height: 537).background(Color(nsColor: .windowBackgroundColor)))
+        .frame(width: 310, height: 544).background(Color(nsColor: .windowBackgroundColor)))
     win.orderBack(nil)
     settle()
     settle()
-    click(277, 62)
-    click(277, 62)
+    click(277, 52)
+    click(277, 52)
     try capture("note-restored")
-    click(270, 503)
+    click(270, 518)
     precondition(closed && model.linked(note)?.date == date(3, 31, 18, 30))
     print("PASS linked note reminder from January 31 through February to March 31 with original time")
+    var linked = model.linked(note)!
+    linked.offsets = [0, 20, 60, 2880]
+    model.save(linked)
+    show(linked)
+    try capture("calendar-custom-reminder")
+    click(443, 319) // add 5 minutes and keep the custom values
+    click(560, 512)
+    precondition(model.linked(note)?.offsets == linked.offsets.union([5]) && model.linked(note)?.id == linked.id)
+    print("PASS calendar editor preserves linked multi-selection with custom lead times")
 }
