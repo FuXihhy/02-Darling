@@ -337,6 +337,12 @@ struct HoverPlacement {
         present(reply.line,to:panel,planner:planner,jobs:jobs,source:.aside)
     }
 
+    func receipt(_ text:String, to panel:PetPanel, planner:PlannerStore, jobs:JobStore) {
+        guard active == nil || isAside, !hasPending else {return}
+        cancel()
+        present(.init(symbol:"heart.fill",text:text),to:panel,planner:planner,jobs:jobs,source:.aside)
+    }
+
     func welcome(to panel: PetPanel, planner: PlannerStore, jobs: JobStore) {
         let pet = panel.pet
         if let companion, companion.options.local {

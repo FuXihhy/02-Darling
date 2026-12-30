@@ -2,7 +2,7 @@
 
 住在 macOS 桌面上的小零二。把她拖到屏幕边上，她会探出头。鼠标来回轻扫头顶，可以摸摸头。停在头顶片刻，她会和你打招呼。双击她就能随手写张桌面便签。
 
-**[下载 02 · Darling 0.1.0 预览版 · 构建 32](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-32-arm64.dmg)**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
+**[下载 02 · Darling 0.1.0 预览版 · 构建 41](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-41-arm64.dmg)**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
 
 适用于 Apple 芯片 Mac，macOS 14 或更高版本。可独立运行，无需 Codex、Xcode 或模型账号。
 
@@ -13,7 +13,23 @@
 </tr>
 </table>
 
-## 构建 32 的新功能
+## 构建 41 · 暂存舱和待办清单
+
+把指针放在 02 的脸或身体上，双指张开即可打开**暂存舱**。抬手后在 02 或小舱内捏合就能收起。切换 macOS 桌面后也可以直接操作。用鼠标时，可在工作台按 ⌘J 打开小舱，或点侧栏「暂存舱」查看全部资料。
+
+<table>
+<tr>
+<td align="center" width="42%"><img src="docs/images/cargo-marquee.png" width="380" alt="在暂存舱拖动选框，一起选中图片和文件夹"><br><b>框选资料，拖出或整理</b></td>
+<td align="center"><img src="docs/images/todo-board.png" width="540" alt="待办清单中的子任务、资料、日历和想做的事"><br><b>从资料创建待办，关联日历与备忘</b></td>
+</tr>
+</table>
+
+- **暂存资料**　把文件、文件夹、图片、网页链接或文字拖到 02 或小舱，在舱内也能按 ⌘V 粘贴。拖动空白处框选，按住 ⌘ 加选，按住 Shift 连选。选好后拖到其他应用，或点「整理」导出。暂存舱保存本地副本，清理副本不会删除原件。
+- **交给 Codex**　选好资料后可以在本机保存任务包，或预览范围、填写指令，确认后交给已登录的 Codex 命令行工具。发送可能消耗额度并留下会话记录。
+- **待办清单**　输入事项后按回车继续添加，拖动左侧手柄排序，点圆圈完成。可关联资料、备忘和日历。「日历日程」直接显示 02 日历里的安排，完成状态双向同步。
+- **想做的事**　单独记录没有截止日期的想法，随时补充备注。点爱心收进「如愿了」，不会增加待办数量或日历提醒。
+
+## 提醒和拼写检查
 
 - **自定义提前提醒**　在日历、备忘录、桌面便签、项目提醒和 DeepSeek 日程草稿中，点「＋ 自定义」输入分钟、小时或天数，最长 365 天。一件事可以提前两天、提前 37 分钟和准时各提醒一次。只想提前收到时，取消「准时」再保存。按天设置会按当地同一时刻提醒。
 - **可选拼写检查**　在「设置 → 备忘录」开启后，备忘录和桌面便签都会用 macOS 词典标出疑似错词。右键可以查看建议。默认关闭，开启后也不会自动替换文字。
@@ -29,8 +45,8 @@
 
 1. 已有旧版时，先在工作台按 ⌘Q 正常退出。保留本地数据目录，避免同时运行两个版本。
 2. 打开 DMG，把 **02 · Darling.app** 拖到「应用程序」文件夹，再从那里打开。预览版使用临时签名，未经 Apple 公证，macOS 可能阻止首次打开。也可以按下方步骤从源码构建。
-3. 右键或按住 Control 单击桌宠，选择「互动」「工作台」或「隐藏02」。也可以按住右键滑向选项再松手，按 Esc 收起。隐藏时 02 会登舱离开。重新打开应用，在「我的 02」点「召回02」即可让她回来，日程提醒和便签一直保留。
-4. 在桌宠上捏合或按住 Option 滚动来调整大小。「设置 → 桌面」可以单独调整圆环大小，或打开默认隐藏的菜单栏图标。
+3. 右键或按住 Control 单击桌宠，选择「互动」「工作台」或「隐藏02」。也可以按住右键滑向选项再松手，按 Esc 收起。隐藏时 02 和折叠的工作气泡一起收起。重新打开应用，在「我的 02」点「召回02」即可让她回来，日程提醒和便签一直保留。
+4. 按住 Option 在桌宠上捏合或滚动可调大小。在「设置 → 暂存舱」关闭双指张开功能，可恢复直接捏合调大小。「设置 → 桌面」可以单独调整圆环大小，或打开默认隐藏的菜单栏图标。
 
 ## 日历和便签
 
@@ -59,6 +75,8 @@
 
 ## 数据与可选连接
 
+- 「设置 → 暂存舱 → 跨桌面手势增强」默认开启，可单独关闭。仅当指针命中 02 或小舱时，通过 macOS 非公开的 MultitouchSupport 接口辅助识别双指间距，离开即停止，不保存触点位置。系统升级后兼容性可能变化。增强不可用时仍可使用系统手势和工作台 ⌘J。
+- 手势诊断默认关闭。手动开始后，本机日志只记录命中状态、事件类型和判定结果，最长 30 分钟。暂存舱只在主动粘贴或使用配置好的快捷键时从系统剪贴板取资料。
 - 日历、便签等保存在 `~/Library/Application Support/02-Darling/`。桌宠位置、大小和部分偏好由 macOS 保存。本地陪伴记忆从启用后开始，可选保留 1、3 或 7 天，随时可关闭或清除。
 - 项目动态默认关闭。连接后会在本机读取会话索引。Codex 还会从活动会话的事件文件匹配提问与回复标记。默认显示名称和工作浮窗，屏幕共享前可隐藏名称或关闭浮窗。主动添加项目提醒会写入标题和入口。
 - 模型对话使用你选择的服务，测试和发送可能消耗额度。聊天的 API 密钥保存在本机钥匙串。自定义服务请只填写可信地址。需要带上日程或工作摘要时，点加号选择并预览，名称默认不附加。含摘要的轮次不会自动带入下一次请求。
@@ -80,6 +98,6 @@ open "build/02 · Darling.app"
 
 ## About
 
-02 · Darling is a standalone macOS desktop companion with a calendar, sticky notes, ambient sound, optional local work tracking and opt-in model chat. The app interface is in Chinese. This preview is ad-hoc signed and has no Apple notarization.
+02 · Darling is a standalone macOS desktop companion with a drag-and-drop shelf, to-do list, calendar, sticky notes, ambient sound, optional local work tracking and opt-in model chat. The app interface is in Chinese. This preview is ad-hoc signed and has no Apple notarization.
 
 本项目是《DARLING in the FRANXX》非官方同人作品，角色美术使用 AI 辅助制作。交互设计参考了 [nailv-desktop](https://yutaizhang2003.github.io/nailv-desktop/)。仓库不附带动画原声。项目与原作权利方、OpenAI、Google 及 DeepSeek 均无隶属或代言关系。

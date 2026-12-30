@@ -121,6 +121,10 @@ import SwiftUI
     wait()
     toggle()
     precondition(!menu.isOpen && calls.isEmpty)
+    toggle()
+    menu.release(at:menu.center(of:.hide)!)
+    precondition(!menu.isOpen && calls.isEmpty)
+    print("PASS a displaced right-button release alone cannot hide the pet")
     for item in choices {
         toggle()
         let q=menu.center(of:item)!

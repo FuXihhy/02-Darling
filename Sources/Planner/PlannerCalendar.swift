@@ -571,6 +571,9 @@ private struct PlannerDayCell: View {
 @MainActor struct PlannerEventEditor: View {
     @ObservedObject var store: PlannerStore
     @State var draft: PlannerEntry
+    // A task opened from the list keeps its type and shares the same
+    // calendar record. Cancelling this editor must not create a reminder.
+    var onTaskSaved: ((PlannerEntry) -> Void)? = nil
     @Environment(\.dismiss) var dismiss
     @FocusState private var editingTitle: Bool
     @State private var link = ""
@@ -618,6 +621,7 @@ private struct PlannerDayCell: View {
         entry.title = cleanTitle
         if entry.noteID == nil { entry.link = PlannerLink.url(cleanLink) }
         store.save(entry, now: now)
+        onTaskSaved?(entry)
         store.selectedDay = entry.selection(afterEditing: old, from: store.selectedDay)
         dismiss()
     }
@@ -659,12 +663,16 @@ private struct PlannerDayCell: View {
         let plan = self.plan
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(store.event(draft.id) == nil ? "添加日程" : "编辑日程").font(.title2.bold())
+                Text(onTaskSaved == nil ? (store.event(draft.id) == nil ? "添加日程" : "编辑日程") : "安排待办").font(.title2.bold())
                 Spacer()
-                Picker("类型", selection: $draft.task) {
-                    Text("日程").tag(false)
-                    Text("待办").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 126)
+                if onTaskSaved == nil {
+                    Picker("类型", selection: $draft.task) {
+                        Text("日程").tag(false)
+                        Text("待办").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 126)
+                } else {
+                    Label("同步到日历", systemImage: "calendar").foregroundStyle(.secondary)
+                }
             }
             TextField(draft.task ? "待办内容" : "日程标题", text: $draft.title)
                 .focused($editingTitle).textFieldStyle(.roundedBorder).controlSize(.large)

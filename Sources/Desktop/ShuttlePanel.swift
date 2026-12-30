@@ -82,7 +82,7 @@ import AppKit
         let frame=CGRect(x:area.minX+view.crop.minX,y:area.maxY-view.crop.maxY,width:view.crop.width,height:view.crop.height)
         let w=NSPanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         w.isOpaque=false;w.backgroundColor = .clear;w.hasShadow=false
-        w.hidesOnDeactivate=false;w.isReleasedWhenClosed=false;w.animationBehavior = .none
+        w.hidesOnDeactivate=false;w.canHide=false;w.isReleasedWhenClosed=false;w.animationBehavior = .none
         w.ignoresMouseEvents=true;w.level=panel.level
         w.collectionBehavior=panel.collectionBehavior
         w.contentView=view
@@ -137,6 +137,7 @@ import AppKit
                 panel.ignoresMouseEvents=panel.pet.pass
             }
             panel.alphaValue=originalAlpha
+            panel.onMove?()
         }
         window?.orderOut(nil);window=nil
         if greet, panel?.isVisible==true {onWelcome?()}

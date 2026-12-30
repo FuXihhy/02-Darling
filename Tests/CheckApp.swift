@@ -75,6 +75,26 @@ import AppKit
     app.pet.visible=true
     app.panel.sync()
     precondition(app.panel.isVisible && !app.panel.canBecomeKey)
+    precondition(!app.panel.canHide && app.panel.collectionBehavior.contains(.stationary))
+    precondition(app.panel.collectionBehavior.contains(.canJoinAllApplications))
+    app.panel.orderOut(nil)
+    app.setVisible(true)
+    precondition(app.panel.isVisible && app.pet.visible && !app.trip.active)
+    app.panel.orderOut(nil)
+    NotificationCenter.default.post(name:NSApplication.didUnhideNotification,object:NSApp)
+    rest(0.65)
+    precondition(app.panel.isVisible && app.pet.visible)
+    app.pet.visible=false
+    NotificationCenter.default.post(name:NSApplication.didUnhideNotification,object:NSApp)
+    rest(0.65)
+    precondition(!app.panel.isVisible && !app.pet.visible)
+    app.pet.visible=true
+    app.pet.presenting=true
+    NotificationCenter.default.post(name:NSApplication.didUnhideNotification,object:NSApp)
+    rest(0.65)
+    precondition(!app.panel.isVisible && app.pet.visible && app.pet.presenting)
+    app.pet.presenting=false
+    print("PASS desktop window survives application hide policy, delayed repair restores a lost window and respects explicit hide/presentation")
     try checkHover(app)
     try checkOrbit(app)
     try checkFlight(app)
@@ -316,9 +336,32 @@ import AppKit
     app.setVisible(false)
     app.trip.advance(at:ProcessInfo.processInfo.systemUptime+5)
     RunLoop.main.run(until:Date(timeIntervalSinceNow:0.18))
-    precondition(!app.panel.isVisible && panel.isVisible && jobs.visibleCards.map(\.id)==cards)
+    precondition(!app.panel.isVisible && !bubble.isVisible && panel.isVisible && jobs.visibleCards.map(\.id)==cards)
+    jobs.collapsed=true
+    precondition(!panel.isVisible && !bubble.isVisible && jobs.testingOverlay.flight==nil)
+    jobs.followPetIfNeeded()
+    RunLoop.main.run(until:Date(timeIntervalSinceNow:0.15))
+    precondition(!bubble.isVisible && jobs.collapsed && jobs.visibleCards.map(\.id)==cards)
+    app.setVisible(true)
+    if app.trip.active {
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.10))
+        precondition(!bubble.isVisible)
+    }
+    app.trip.advance(at:ProcessInfo.processInfo.systemUptime+5)
+    waitForOverlay("thought follows recall") {bubble.isVisible && !panel.isVisible}
+    precondition(!bubble.canHide && bubble.collectionBehavior == app.panel.collectionBehavior)
+    app.setVisible(false)
+    precondition(!bubble.isVisible)
+    app.trip.advance(at:ProcessInfo.processInfo.systemUptime+5)
     app.setVisible(true)
     app.trip.advance(at:ProcessInfo.processInfo.systemUptime+5)
+    waitForOverlay("second recall") {bubble.isVisible && !panel.isVisible}
+    NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.screensDidSleepNotification,object:nil)
+    precondition(!bubble.isVisible && app.panel.jobAnchor==nil && app.pet.visible)
+    NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.screensDidWakeNotification,object:nil)
+    waitForOverlay("thought follows screen wake") {bubble.isVisible && !panel.isVisible}
+    precondition(jobs.collapsed && jobs.visibleCards.map(\.id)==cards)
+    print("PASS work thought follows two flights and a simulated screen sleep/wake with the same cards and fold choice")
     app.closeOverlay()
     app.pet.mood=mood
     print("PASS spoken shortcut expands existing work overlay, hiding the pilot preserves the cards")

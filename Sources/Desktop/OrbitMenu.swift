@@ -424,8 +424,12 @@ struct OrbitLayout {
     }
     func release(at point:CGPoint) {
         guard isOpen else {return}
+        // A release delivered at a new cursor location is not itself a
+        // gesture to hide the pet. Require an actual drag over that action.
+        let wasDraggingToHide=dragging && highlighted == .hide
         drag(to:point)
         guard dragging else {return}
+        if highlighted == .hide && !wasDraggingToHide {dismiss();return}
         if let highlighted {select(highlighted)} else {dismiss()}
     }
     fileprivate func hover(_ item:OrbitChoice?) {

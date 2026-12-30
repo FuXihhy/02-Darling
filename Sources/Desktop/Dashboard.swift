@@ -2,15 +2,16 @@ import SwiftUI
 import AppKit
 
 enum SectionID:String, CaseIterable {
-    case pet = "我的 02", jobs = "项目动态", planner = "日历", notes = "备忘录", prefs = "设置"
+    case cargo = "暂存舱", tasks = "待办清单", pet = "我的 02", jobs = "项目动态", planner = "日历", notes = "备忘录", prefs = "设置"
     var symbol:String {
         switch self {
-        case .pet:"heart";case .jobs:"waveform.path.ecg";case .planner:"calendar"
+        case .cargo:"shippingbox";case .tasks:"checklist";case .pet:"heart";case .jobs:"waveform.path.ecg";case .planner:"calendar"
         case .notes:"book.closed";case .prefs:"gearshape"
         }
     }
 }
 final class Navigation:ObservableObject {
+    @Published var cargoSpotlight:[UUID]=[]
     @Published var tab:SectionID = .pet
     @Published var sound=false
     @Published var timer=false
@@ -28,6 +29,7 @@ struct DarlingHome:View {
     let jobs:JobStore
     let ambient:AmbientStore
     let companion:LocalCompanion
+    let hub:CargoHub
     @Environment(\.colorScheme) var scheme
     private var dark:Bool { scheme == .dark }
     var body:some View {
@@ -40,10 +42,12 @@ struct DarlingHome:View {
                     }
                     Text("CODE · 002").font(.system(size:10,weight:.medium,design:.monospaced)).tracking(2.8).foregroundStyle(.secondary)
                 }.padding(.leading,12).padding(.top,16).padding(.bottom,27)
-                ForEach([SectionID.pet,.jobs,.planner,.notes],id:\.self) { item in
+                ForEach([SectionID.pet,.jobs,.tasks,.planner,.notes,.cargo],id:\.self) { item in
+                    if item == .tasks { Divider().padding(.horizontal,10).padding(.vertical,4) }
                     sideButton(item)
                 }
                 Spacer()
+                if !pet.presenting { TransferShortcut(flow:hub.transfer) }
                 if pet.presenting {
                     Button("结束演示隐藏") {pet.presenting=false}.buttonStyle(.borderedProminent).padding(.bottom,8)
                 }
@@ -55,11 +59,13 @@ struct DarlingHome:View {
             Divider()
             Group {
                 switch nav.tab {
-                case .pet: PetRoom(pet:pet,nav:nav)
+                case .tasks: TodoView(store:hub.todo,cargo:hub.store)
+                case .cargo: CargoView(store:hub.store,compact:false,actions:hub.actions(spotlight:nav.cargoSpotlight))
+                case .pet: PetRoom(pet:pet,nav:nav,hub:hub)
                 case .planner: PlannerCalendarView(store:planner)
                 case .jobs: JobsView(store:jobs)
                 case .notes: PlannerNotesView(store:planner)
-                case .prefs: PrefsPage(pet:pet,nav:nav,jobs:jobs,planner:planner,companion:companion)
+                case .prefs: PrefsPage(pet:pet,nav:nav,jobs:jobs,planner:planner,companion:companion,hub:hub)
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(dark ? Color(red:0.112,green:0.105,blue:0.126):Color(red:0.998,green:0.994,blue:0.987))
         }.tint(red02).frame(minWidth:850,minHeight:565)
@@ -76,6 +82,19 @@ struct DarlingHome:View {
                 .background(selected ? red02.opacity(dark ? 0.45:0.105):Color.clear,in:RoundedRectangle(cornerRadius:10))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+}
+private struct TransferShortcut:View {
+    @ObservedObject var flow:CargoTransfer
+    var body:some View {
+        if flow.window != nil {
+            Button {flow.bringForward()} label:{
+                Label(flow.busy ? "Codex 处理中" : (flow.output.isEmpty ? "任务预览":"查看答复"),
+                      systemImage:flow.busy ? "clock":"arrow.up.forward.square")
+                    .font(.system(size:13,weight:.medium)).foregroundStyle(.secondary)
+                    .lineLimit(1).padding(.leading,12).frame(height:30)
+            }.buttonStyle(.plain).help("回到交给 Codex 的任务窗口")
+        }
     }
 }
 struct FootControls:View {
@@ -97,6 +116,7 @@ struct FootControls:View {
 private struct PetRoom:View {
     @ObservedObject var pet:PetControls
     let nav:Navigation
+    let hub:CargoHub
     @Environment(\.colorScheme) var scheme
     private var dark:Bool { scheme == .dark }
     var body: some View {
@@ -115,7 +135,7 @@ private struct PetRoom:View {
                 VStack(spacing:14) {
                     ZStack {
                         WindowScene(dark:dark)
-                        PetPreview(pet:pet).padding(.horizontal,18).padding(.top,8).padding(.bottom,38)
+                        PetPreview(pet:pet,cargo:hub).padding(.horizontal,18).padding(.top,8).padding(.bottom,38)
                         VStack {
                             HStack {
                                 Text("002").font(.system(size:17,weight:.heavy,design:.rounded)).italic()
@@ -262,7 +282,7 @@ private struct Gallery:View {
                 Spacer()
                 Toggle("待机呼吸",isOn:$pet.breathing)
             }.toggleStyle(.switch).controlSize(.small)
-            Text("右键展开圆环，双击写便签。\n停在头顶听她说话，左右轻扫摸摸头。\n在桌宠上捏合或按住 ⌥ 滚动，可调整大小。").font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text("右键展开圆环，双击写便签。\n停在头顶听她说话，左右轻扫摸摸头。\n拖给她暂存资料，按住 ⌥ 滚动调大小。").font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }
     }
     private func cell(_ a: Routine) -> some View {
@@ -307,6 +327,7 @@ private struct PrefsPage:View {
     @ObservedObject var jobs: JobStore
     @ObservedObject var planner:PlannerStore
     let companion:LocalCompanion
+    let hub:CargoHub
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
             Text("设置").font(.title.bold()).padding(.horizontal,24).padding(.top,22)
@@ -343,6 +364,7 @@ private struct PrefsPage:View {
                     }
                     Button("找回桌宠并恢复交互"){nav.reset?()}
                 }
+                CargoPreferences(hub:hub,store:hub.store)
                 Section("启动与提醒") {
                     LoginItemSetting()
                 }

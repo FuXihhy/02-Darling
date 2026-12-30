@@ -25,6 +25,7 @@ import Combine
     let jobs:JobStore
     let ambient:AmbientStore
     let companion:LocalCompanion
+    let hub:CargoHub
     let directory:URL
     var panel:PetPanel!
     var mainWindow:NSWindow?
@@ -39,10 +40,12 @@ import Combine
         ambient=AmbientStore(directory:directory)
         jobs=JobStore(directory:directory)
         companion=LocalCompanion(preferences:preferences,directory:directory,pet:pet,planner:planner,jobs:jobs,isolated:isolated)
+        hub=CargoHub(planner:planner,directory:directory,preferences:preferences,isolated:isolated)
         super.init()
     }
     func connect(){
         panel=PetPanel(pet)
+        hub.connect(self)
         companion.connect(panel:panel,speaker:speaker)
         companion.chat.present = { [weak self] in self?.openConversation() }
         companion.chat.dismiss = { [weak self] in self?.conversation?.close() }
@@ -91,7 +94,7 @@ import Combine
         }
         panel.surface.showHome={ [weak self] in self?.show(.pet) }
         panel.surface.newNote={ [weak self] in self?.quickNote() }
-        panel.onMove={ [weak self] in self?.jobs.followPetIfNeeded() }
+        panel.onMove={ [weak self] in self?.jobs.followPetIfNeeded(); self?.hub.anchorMoved() }
         planner.onShowCalendar={ [weak self] in self?.show(.planner) }
         planner.onShowNotes={ [weak self] in self?.show(.notes) }
         nav.reset={ [weak self] in
@@ -100,7 +103,11 @@ import Combine
         }
         jobs.onShowHome=panel.surface.showHome
         jobs.onShowJobs={ [weak self] in self?.show(.jobs) }
-        jobs.petFrame={ [weak self] in self?.panel?.jobAnchor }
+        jobs.petFrame={ [weak self] in
+            guard let self,!self.trip.active else {return nil}
+            return self.panel?.jobAnchor
+        }
+        jobs.petBehavior={ [weak self] in self?.panel?.collectionBehavior }
         jobs.petLevel={ [weak self] in self?.panel?.level ?? .floating }
         jobs.canAddReminder={ [weak self] in self?.planner.blocked == false }
         jobs.onReminder={ [weak self] title,date,url,offsets in
@@ -123,6 +130,7 @@ import Combine
         pet.$presenting.removeDuplicates().dropFirst().sink{[weak self] hidden in
             guard let self else{return}
             planner.setPresentationHidden(hidden);jobs.suppressOverlay=hidden
+            hub.presentation(hidden)
             if hidden {panel.clearTransientWindows?();ambient.stopAll();conversation?.close();companion.chat.cancel()}
         }.store(in:&subs)
         pet.$showMenuBarIcon.removeDuplicates().sink { [weak self] enabled in
@@ -136,12 +144,14 @@ import Combine
     func setVisible(_ value:Bool) {
         closeOverlay()
         if !value {conversation?.close()}
+        if value && pet.visible && !trip.active {panel.restoreIfNeeded();return}
         trip.request(value,panel:panel,isolated:isolated)
     }
     func applicationDidFinishLaunching(_ notification:Notification){
         connect()
         configureEditMenu()
         panel.sync()
+        if !isolated && CommandLine.arguments.contains("--trace-pinch") {hub.tracePinch()}
         if !CommandLine.arguments.contains("--background") {show(.pet)}
         planner.restorePins()
     }
@@ -222,6 +232,7 @@ import Combine
         let sticky=CommandItem("新建桌面便签",key:"n"){[weak self] in self?.quickNote()}
         sticky.keyEquivalentModifierMask=[.command,.shift]
         app.addItem(sticky)
+        app.addItem(CommandItem("显示暂存舱",key:"j"){[weak self] in self?.hub.open()})
         app.addItem(withTitle:"关闭窗口",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
         app.addItem(withTitle:"退出 02 · Darling",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let edit=NSMenuItem();bar.addItem(edit)
@@ -240,7 +251,7 @@ import Combine
         win.collectionBehavior = [.managed]
         win.hidesOnDeactivate=false
         win.isReleasedWhenClosed=false;win.title="02 · Darling";win.delegate=self
-        let host=NSHostingView(rootView:DarlingHome(nav:nav,pet:pet,planner:planner,jobs:jobs,ambient:ambient,companion:companion))
+        let host=NSHostingView(rootView:DarlingHome(nav:nav,pet:pet,planner:planner,jobs:jobs,ambient:ambient,companion:companion,hub:hub))
         host.sizingOptions = [.minSize]
         win.contentView=host;win.contentMinSize=NSSize(width:850,height:565)
         win.setContentSize(NSSize(width:942,height:618));win.center()
@@ -283,7 +294,20 @@ import Combine
         return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{false}
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        guard hub.store.busy || hub.transfer.packing else {return .terminateNow}
+        // Allow local copies and atomic exports to commit before a normal quit.
+        Task { @MainActor [hub] in
+            repeat {
+                await hub.store.finishPendingWork()
+                await hub.transfer.finishPacking()
+            } while hub.store.busy || hub.transfer.packing
+            sender.reply(toApplicationShouldTerminate:true)
+        }
+        return .terminateLater
+    }
     func applicationWillTerminate(_ notification:Notification) {
+        hub.stop()
         companion.chat.clear()
         panel?.clearTransientWindows?()
         planner.flush();ambient.flush();ambient.stopAll();jobs.stop()

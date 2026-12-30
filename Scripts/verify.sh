@@ -5,6 +5,7 @@ source Scripts/sdk.sh
 mkdir -p build Preview
 Scripts/integration.sh
 Scripts/chat-check.sh
+Scripts/cargo-check.sh
 Scripts/art-check.sh
 Scripts/carry-check.sh
 Scripts/motion-qa.sh --sizes --metrics --strict

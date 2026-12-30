@@ -58,7 +58,6 @@ final class JobOverlay {
     private var progress:CGFloat=1
     private var last:TimeInterval=0
     private var folded=false
-    private var hasPet=false
     private var customPosition=false
     private var lastSize:CGSize?
     #if QA
@@ -75,13 +74,15 @@ final class JobOverlay {
     func beginDrag() {customPosition=true}
     func reposition() {customPosition=false}
 
-    func dismiss() {
+    func removeThought(collapsed:Bool) {
         cancelFlight()
-        panel?.orderOut(nil)
+        if collapsed {panel?.orderOut(nil)}
         bubble?.orderOut(nil)
         bubble?.contentView=nil
         arrow=nil
     }
+
+    func dismiss() {removeThought(collapsed:true)}
 
     func tearDown() {
         dismiss()
@@ -111,7 +112,11 @@ final class JobOverlay {
             win.contentView=host
             arrow=placement.tail
         }
-        let level: NSWindow.Level = hasPet ? (store.petLevel?() ?? .floating) : .normal
+        win.canHide=false
+        if let behavior=store.petBehavior?(),win.collectionBehavior != behavior {
+            win.collectionBehavior=behavior
+        }
+        let level: NSWindow.Level = store.petLevel?() ?? .floating
         if win.level != level {win.level=level}
         if win.frame != placement.frame {win.setFrame(placement.frame,display:true)}
         bubble=win
@@ -120,7 +125,11 @@ final class JobOverlay {
 
     func layout(_ store:JobStore,requestAnimation:Bool,remeasure:Bool) {
         let anchor=store.petFrame?()
-        hasPet=anchor != nil
+        folded=store.collapsed
+        if anchor == nil {
+            removeThought(collapsed:folded)
+            if folded {return}
+        }
         let screen=anchor.flatMap { pet in
             NSScreen.screens.first { $0.frame.contains(CGPoint(x:pet.midX,y:pet.midY)) }
                 ?? NSScreen.screens.first { $0.frame.intersects(pet) }
@@ -136,14 +145,11 @@ final class JobOverlay {
         guard let size=lastSize else {return}
         let frame=JobStore.floatingFrame(size:size,in:visible,anchor:anchor,dragged:customPosition ? win.frame:nil)
         if win.frame != frame {win.setFrame(frame,display:true)}
-        let position=JobBubblePlacement(pet:anchor,panel:win.frame,
-                                        workArea:hasPet ? (screen?.visibleFrame ?? visible):visible)
+        guard let anchor else {settle();return}
+        let position=JobBubblePlacement(pet:anchor,panel:win.frame,workArea:screen?.visibleFrame ?? visible)
         let dot=thought(for:store,placement:position)
         let wasVisible=win.isVisible || dot.isVisible
-        folded=store.collapsed
-        if hasPet || folded || flight != nil {
-            if !dot.isVisible {dot.orderFrontRegardless()}
-        }
+        if !dot.isVisible {dot.orderFrontRegardless()}
         if flight != nil && animate {return}
         if requestAnimation,wasVisible,win.isVisible==folded,animate,
            beginFlight(cards:win,bubble:dot) {return}
@@ -212,7 +218,6 @@ final class JobOverlay {
         progress=folded ? 0:1
         if folded {panel?.orderOut(nil)}
         else if panel?.isVisible != true {panel?.orderFrontRegardless()}
-        if !folded && !hasPet {bubble?.orderOut(nil)}
         cancelFlight()
     }
 }

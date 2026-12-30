@@ -141,6 +141,7 @@ final class JobStore: ObservableObject {
     var onShowHome: (() -> Void)?
     var onShowJobs: (() -> Void)?
     var petLevel: (() -> NSWindow.Level)?
+    var petBehavior: (() -> NSWindow.CollectionBehavior?)?
     var petFrame: (() -> NSRect?)?
     var activeCount: Int { jobs.filter { $0.status.active }.count }
     var waitingCount: Int { jobs.reduce(0) { $0 + $1.attentionCount } }
@@ -389,7 +390,7 @@ final class JobStore: ObservableObject {
     }
 
     func followPetIfNeeded() {
-        if overlay.panel != nil { syncPanel(measure:false) }
+        if overlay.panel != nil || canPresent { syncPanel(measure:false) }
     }
 
     func setCardLimit(_ newValue:Int) -> Bool {
@@ -407,6 +408,13 @@ final class JobStore: ObservableObject {
             animationRequested=false
             overlay.dismiss()
             return
+        }
+        if petFrame?() == nil {
+            // Retire the thought immediately, including an in-flight fold.
+            // Leave the user's expanded cards and stored choice intact.
+            overlay.removeThought(collapsed:collapsed)
+            animationRequested=false
+            if collapsed {return}
         }
         // Coalesce repeated movement notifications; dragging need not remeasure
         // every card. A click arriving in the same iteration still animates.

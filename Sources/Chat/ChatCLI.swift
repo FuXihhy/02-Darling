@@ -116,6 +116,14 @@ enum ChatCLI {
             throw ChatFailure("未找到可执行的 \(kind.rawValue)，请检查安装和路径。")
         }
         let (args,input) = try command(request)
+        return try await run(tool:tool,kind:kind,arguments:args,input:input,timeout:timeout)
+    }
+
+    /// A separate persistent Codex turn may use the same bounded, cancellable transport.
+    static func run(tool:URL,kind:ChatProvider,arguments args:[String],input:Data,
+                    timeout:TimeInterval,workingRoot:URL?=nil,
+                    onThread:(@Sendable (String)->Void)?=nil) async throws -> String {
+        guard !input.isEmpty,input.count<=maxInput else {throw ChatFailure("内容过长，请减少资料或拆成多次发送。")}
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("02-chat-\(UUID().uuidString).noindex", isDirectory:true)
         let preparation = ChatFailure("无法启动 \(kind.label)，请检查命令行工具和访问权限。")
@@ -125,7 +133,7 @@ enum ChatCLI {
         let process = Process()
         process.executableURL = tool
         process.arguments = args
-        process.currentDirectoryURL = work
+        process.currentDirectoryURL = workingRoot ?? work
         let path = tool.deletingLastPathComponent().path + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         process.environment = ["PATH":path, "LANG":"en_US.UTF-8", "HOME":fm.homeDirectoryForCurrentUser.path,
                                "TMPDIR":work.path, "TERM":"dumb", "NO_COLOR":"1"]
@@ -154,7 +162,8 @@ enum ChatCLI {
         // This also makes cancellation work if the CLI never reads stdin.
         let start = ProcessInfo.processInfo.systemUptime
         var bytes = [UInt8](repeating:0,count:32*1024)
-        var result = Data(), offset = 0
+        var result = Data(), offset = 0, lineStart = 0
+        var announced=false
         let failure = ChatFailure("\(kind.label) 未能回复。请检查命令行版本、登录、模型和可用额度。")
         while true {
             try Task.checkCancellation()
@@ -172,7 +181,19 @@ enum ChatCLI {
             let count = bytes.withUnsafeMutableBytes { Darwin.read(receive,$0.baseAddress,$0.count) }
             if count > 0 {
                 guard count <= maxOutput-result.count else { throw ChatFailure("命令行回复太长，请简化消息。") }
+                let start=result.count
                 result.append(contentsOf:bytes.prefix(count))
+                if let onThread, !announced {
+                    for i in start..<result.count where result[i]==10 {
+                        let row=result[lineStart..<i]
+                        lineStart=i+1
+                        if let event=try? JSONSerialization.jsonObject(with:row) as? [String:Any],
+                           event["type"] as? String == "thread.started",let id=event["thread_id"] as? String,
+                           DarlingJob.validID(id) {
+                            announced=true;onThread(id);break
+                        }
+                    }
+                }
                 continue
             }
             if count < 0 && errno == EINTR { continue }

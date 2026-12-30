@@ -27,6 +27,48 @@ import Combine
         hintSource=response(at:now)
         hintTime=now;hint=choice;invalidate()
     }
+    weak var cargo:CargoHub?
+    private var cargoGesture=CargoGesture()
+    private let pinchWatch=PetPinchWatch()
+    func stopPinch() {
+        if desktop {cargo?.backgroundPinch.stop()}
+        pinchWatch.stop()
+        cargoGesture = .init()
+        gestureHeight = nil
+    }
+    private var inputTracking:NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard desktop,inputTracking == nil else {return}
+        let area=NSTrackingArea(rect:.zero,options:[.activeAlways,.inVisibleRect,.mouseEnteredAndExited],
+                                owner:self,userInfo:nil)
+        inputTracking=area
+        addTrackingArea(area)
+    }
+    override func mouseEntered(with event:NSEvent) {
+        guard desktop,let w=window,!paused else {return}
+        updateHit(w,at:convert(event.locationInWindow,from:nil))
+    }
+    override func mouseExited(with event:NSEvent) {
+        if desktop,let w=window,!w.frame.contains(NSEvent.mouseLocation) {stopPinch()}
+    }
+    // A Space switch can strand a contact sequence on the previous desktop.
+    // Re-register indirect touches and recheck even a stationary pointer.
+    func resetSpaceInput() {
+        stopPinch()
+        allowedTouchTypes.remove(.indirect)
+        allowedTouchTypes.insert(.indirect)
+        wantsRestingTouches=true
+        refreshSpaceHit()
+    }
+    func refreshSpaceHit() {
+        lastLocation=CGPoint(x:-1,y:-1)
+        if let w=window,w.isVisible,w.isOnActiveSpace,!paused {
+            updateHit(w,at:convert(w.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil))
+        }
+    }
+    private let cargoTarget=CargoTarget()
+    private var badgePress=false
     private var gestureHeight:Double?
     private var breathingFrames=[Int:CGImage]()
     private var cachedSize=CGSize.zero
@@ -140,12 +182,26 @@ import Combine
     private var handoff=PoseHandoff()
     private var lastFrameImage:CGImage?
     private var candy=CGPoint(x:741,y:581)
+    private func petHit(_ pos:CGPoint)->Bool {
+        lastFrameImage.map { Illustration.hit($0,at:pos,in:bounds) }
+            ?? (bounds.contains(pos) && Illustration.shared.contains(landmark(pos)))
+    }
+    var pinchMode:String {edge?.rawValue ?? "full"}
+    func pinchState(at point:CGPoint)->String {
+        guard let w=window else {return "noWindow"}
+        let pos=convert(w.convertPoint(fromScreen:point),from:nil)
+        let inside=bounds.contains(pos)
+        return "mode=\(pinchMode) inside=\(inside) hit=\(petHit(pos)) head=\(inside && onHead(landmark(pos)))" +
+            " ignore=\(w.ignoresMouseEvents) paused=\(paused) reason=\(pinchBlock ?? "ready")" +
+            " cargo=\(cargo?.magnifyOpens == true) watch=\(pinchWatch.status)"
+    }
     private func updateHit(_ w:NSWindow,at pos:CGPoint) {
         guard desktop,!down,!menuPress,placement == nil else {return}
-        let hit=lastFrameImage.map { Illustration.hit($0,at:pos,in:bounds) }
-            ?? (bounds.contains(pos) && Illustration.shared.contains(landmark(pos)))
-        let ignore=pet.pass || !hit
+        let hit=petHit(pos)
+        let ignore=pet.pass || (!hit && !cargoTarget.contains(pos) && !cargoTarget.hovering)
         if w.ignoresMouseEvents != ignore {w.ignoresMouseEvents=ignore}
+        pinchWatch.hover(self,enabled: !ignore && !paused && cargo?.isolated == false &&
+                         cargo?.magnifyOpens == true && pet.visible && !pet.presenting)
     }
     override var isFlipped:Bool {true}
     override var isOpaque:Bool {false}
@@ -154,6 +210,9 @@ import Combine
     init(pet:PetControls,desktop:Bool) {
         self.pet=pet;self.desktop=desktop
         super.init(frame:.zero)
+        allowedTouchTypes.insert(.indirect)
+        // A thumb may stay still while the other finger moves.
+        wantsRestingTouches=true
         wantsLayer=true; layer?.backgroundColor=CGColor.clear
         wake=pet.changesPublisher.sink { [weak self] in
             guard let self else { return }
@@ -170,7 +229,7 @@ import Combine
         needsDisplay=true;lastLocation = .init(x:-1,y:-1)
         if window?.isVisible == true && !paused { schedule(1.0/40) }
     }
-    func pause(_ flag:Bool) { paused=flag;if flag {cancelHover();stroke.clear();timer?.invalidate();timer=nil} else {invalidate()} }
+    func pause(_ flag:Bool) { paused=flag;if flag {stopPinch();cancelHover();stroke.clear();timer?.invalidate();timer=nil} else {invalidate()} }
     func resumeFromFlight(_ pose:PetPose) {
         // If a departure was reversed mid-animation, ease from the exact
         // original expression, even when the original routine has stopped.
@@ -186,7 +245,7 @@ import Combine
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window==nil {cancelHover();timer?.invalidate();timer=nil}
+        if window==nil {stopPinch();cancelHover();timer?.invalidate();timer=nil}
         else {schedule(1.0/25)}
     }
     private func schedule(_ delay:Double) {
@@ -209,6 +268,7 @@ import Combine
     private func frameTick() {
         guard let w=window, !paused, w.isVisible, !isHiddenOrHasHiddenAncestor else {cancelHover();schedule(0.55);return}
         if !w.isOnActiveSpace || !w.occlusionState.contains(.visible) {
+            if desktop {cargo?.backgroundPinch.stop()}
             cancelHover()
             schedule(0.55)
             return
@@ -224,6 +284,12 @@ import Combine
         let global=NSEvent.mouseLocation
         let pos=convert(w.convertPoint(fromScreen:global),from:nil)
         let q=landmark(pos)
+        if let cargo,desktop {
+            let shown = !pet.pass && placement == nil && !down && !menuPress && orbitOpen?() != true
+            cargoTarget.refresh(in:self,items:cargo.store.items.count,
+                                show:shown && (bounds.insetBy(dx:-6,dy:-6).contains(pos) || cargoTarget.hovering || time<cargo.ackUntil))
+            if shown && NSEvent.pressedMouseButtons & 1 != 0 {cargo.edgeTick(global,time:time)}
+        }
         let moved=global != lastLocation
         lastLocation=global
         let pressed = (moved || bounds.contains(pos)) &&
@@ -231,6 +297,9 @@ import Combine
         if moved {
             trace(pos,time:time,pressed:pressed,motion:isIdle)
             updateHit(w,at:pos)
+        }
+        if desktop,let cargo,!cargo.isolated {
+            cargo.backgroundPinch.track(cargo.backgroundTarget(at:global),hub:cargo)
         }
         sampleHover(pos, landmark: q, at: time, pressed: pressed, hit: !w.ignoresMouseEvents)
         let delta=max(0.008,min(0.18,time-lastTick));lastTick=time
@@ -397,7 +466,7 @@ import Combine
     }
     func cancelInput() {
         held?.cancel();tap?.cancel()
-        menuPress=false
+        menuPress=false;badgePress=false;cargoTarget.reset();stopPinch()
         down=false;grabbed=false
         swing=CarrySwing();heldBreath=nil
         cancelStroke()
@@ -411,6 +480,9 @@ import Combine
         if !desktop {pet.play(.wink);return}
         guard let w=window else{return}
         if event.modifierFlags.contains(.control) {openMenu(event);return}
+        if cargoTarget.contains(convert(event.locationInWindow,from:nil)) {
+            badgePress=true;tap?.cancel();return
+        }
         closeOverlay?()
         tap?.cancel();down=true;grabbed=false
         holding?(true)
@@ -436,6 +508,11 @@ import Combine
         drag?(pointerStart,p,home)
     }
     override func mouseUp(with event:NSEvent) {
+        if badgePress {
+            badgePress=false
+            if cargoTarget.contains(convert(event.locationInWindow,from:nil)) {cargo?.open()}
+            return
+        }
         if menuPress {rightMouseUp(with:event);return}
         guard desktop,down else{return}
         held?.cancel();down=false;holding?(false)
@@ -486,17 +563,129 @@ import Combine
         orbitRelease?(w.convertPoint(toScreen:event.locationInWindow))
         lastLocation=CGPoint(x:-1,y:-1)
     }
-    override func magnify(with event:NSEvent) {
-        guard desktop, !down else {super.magnify(with:event);return}
-        closeOverlay?()
+    override func draggingEntered(_ sender:NSDraggingInfo) -> NSDragOperation {
+        guard desktop,!pet.pass,!down,!pet.presenting,let cargo,
+              sender.draggingPasteboard.availableType(from:CargoStore.acceptedTypes) != nil,
+              sender.draggingPasteboard.availableType(from:[.init("local.darling.cargo-ids")]) == nil
+        else {return []}
+        cancelStroke();closeOverlay?()
+        cargoTarget.hovering=true
+        cargoTarget.refresh(in:self,items:cargo.store.items.count,show:true)
+        cargo.prepareCatch()
+        return .copy
+    }
+    override func draggingUpdated(_ sender:NSDraggingInfo) -> NSDragOperation {
+        cargoTarget.hovering && !pet.pass && !pet.presenting ? .copy:[]
+    }
+    override func draggingExited(_ sender:NSDraggingInfo?) {cargoTarget.reset();invalidate()}
+    override func draggingEnded(_ sender:NSDraggingInfo) {cargoTarget.reset();invalidate()}
+    override func performDragOperation(_ sender:NSDraggingInfo) -> Bool {
+        defer {cargoTarget.reset();invalidate()}
+        guard cargoTarget.hovering,!pet.pass,!pet.presenting else {return false}
+        return cargo?.receive(sender.draggingPasteboard) == true
+    }
+    private var pinchBlock:String? {
+        if desktop && pet.pass {return "clickThrough"}
+        if desktop && !pet.visible {return "hidden"}
+        if !desktop && cargo == nil {return "noHub"}
+        if pet.presenting {return "presentation"}
+        if down || menuPress || grabbed {return "press"}
+        if placement != nil {return "moving"}
+        if cargoTarget.hovering {return "drop"}
+        return nil
+    }
+    private var canPinch: Bool {pinchBlock == nil}
+    func allowsPad(at point:CGPoint)->Bool {
+        guard canPinch,!paused,let w=window else {return false}
+        let pos=convert(w.convertPoint(fromScreen:point),from:nil)
+        return petHit(pos) || cargoTarget.contains(pos)
+    }
+    func applyPinch(_ action: CargoGesture.Result) {
+        guard let cargo, action == .open || action == .close else {return}
+        if let intent=cargo.pinchIntent,intent != action {return}
+        cargo.trace.record("action=\(action) surface=\(desktop ? "desktop":"preview")")
+        gestureHeight=nil
         cancelStroke()
-        if event.phase == .began || gestureHeight == nil {gestureHeight=pet.height}
-        let initial=gestureHeight ?? pet.height
-        let value=initial*max(0.5,min(2,1+event.magnification))
+        closeOverlay?()
+        if action == .open {cargo.open()} else {cargo.close()}
+    }
+    func magnification(_ delta:CGFloat, phase:NSEvent.Phase, option:Bool,
+                       at time:TimeInterval=ProcessInfo.processInfo.systemUptime) {
+        guard canPinch else {
+            cargo?.trace.stream("magnify.block","reason=\(pinchBlock ?? "-")")
+            cargoGesture = .init();gestureHeight=nil;return
+        }
+        let action=cargoGesture.update(delta,phase:phase,preferCargo:cargo?.magnifyOpens ?? false,option:option,at:time,intent:cargo?.pinchIntent)
+        cargo?.trace.stream("magnify.view","phase=\(phase.rawValue) opt=\(option) delta=\(String(format:"%.3f",delta)) total=\(String(format:"%.3f",cargoGesture.total)) result=\(action)",
+                            force:action == .open || action == .close || !phase.isDisjoint(with:[.began,.ended,.cancelled]))
+        guard action == .resize else {applyPinch(action);return}
+        if phase.contains(.began) || gestureHeight == nil {gestureHeight=pet.height}
+        let value=(gestureHeight ?? pet.height)*max(0.5,min(2,1+delta))
         gestureHeight=min(PetControls.sizes.upperBound,max(PetControls.sizes.lowerBound,value))
         pet.resize(value)
-        if event.phase == .ended || event.phase == .cancelled {gestureHeight=nil}
+        if phase.contains(.ended) || phase.contains(.cancelled) {gestureHeight=nil}
     }
+    override func magnify(with event:NSEvent) {
+        guard desktop || cargo != nil else {super.magnify(with:event);return}
+        if event.phase.contains(.began) {cancelStroke();closeOverlay?()}
+        magnification(event.magnification,phase:event.phase,option:event.modifierFlags.contains(.option),at:event.timestamp)
+    }
+
+    func receiveForwardedPinch(_ event:NSEvent) -> Bool {
+        if let trace=cargo?.trace,trace.running {
+            let pt=NSEvent.mouseLocation
+            trace.stream("forward","\(pinchState(at:pt)) top=\(NSWindow.windowNumber(at:pt,belowWindowWithWindowNumber:0)==window?.windowNumber) opt=\(event.modifierFlags.contains(.option)) pressed=\(NSEvent.pressedMouseButtons != 0)")
+        }
+        guard (event.type == .magnify || event.type == .gesture), canPinch, !paused, cargo?.magnifyOpens == true,
+              !event.modifierFlags.contains(.option), NSEvent.pressedMouseButtons == 0,
+              let w=window, w.isVisible, w.isOnActiveSpace, !w.ignoresMouseEvents else {return false}
+        let point=NSEvent.mouseLocation
+        guard w.frame.contains(point),
+              NSWindow.windowNumber(at:point,belowWindowWithWindowNumber:0) == w.windowNumber else {return false}
+        if event.type == .gesture {
+            windowContacts(event,source:"forward")
+            return false // never consume a generic gesture
+        }
+        magnify(with:event)
+        return true
+    }
+
+    // Some background windows receive several .gesture packets but AppKit
+    // associates only the last one (sometimes none) with the responder.
+    // Measure their separation before dispatch. Keep scroll handling intact.
+    private var dispatchingTouches=false
+    func dispatchTouches(_ event:NSEvent,send:()->Void) {
+        let previous=dispatchingTouches
+        defer {dispatchingTouches=previous}
+        dispatchingTouches=windowContacts(event,source:"panel")
+        send()
+    }
+    @discardableResult private func windowContacts(_ event:NSEvent,source:String) -> Bool {
+        guard event.type == .gesture, let cargo,cargo.magnifyOpens else {return false}
+        let permitted=canPinch && !event.modifierFlags.contains(.option) && !paused &&
+            window?.ignoresMouseEvents==false && window?.isVisible==true && NSEvent.pressedMouseButtons==0
+        guard let result=cargoGesture.packet(event,enabled:permitted,intent:cargo.pinchIntent,
+                                             trace:cargo.trace,source:source) else {return false}
+        applyPinch(result)
+        return true
+    }
+
+    private func sampleContacts(_ event:NSEvent) {
+        guard !dispatchingTouches,let cargo,cargo.magnifyOpens else {return}
+        let enabled=canPinch && !event.modifierFlags.contains(.option)
+        if let result=cargoGesture.packet(event,in:self,enabled:enabled,intent:cargo.pinchIntent,
+                                          trace:cargo.trace,source:"view") {applyPinch(result)}
+    }
+    func handleContacts(_ points:[CGPoint],option:Bool,at time:TimeInterval,source:String="view") {
+        let enabled=canPinch && !option && cargo?.magnifyOpens == true
+        let result=cargoGesture.touching(points,enabled:enabled,at:time,intent:cargo?.pinchIntent)
+        cargo?.trace.stream("touch."+source,"count=\(points.count) enabled=\(enabled) pair=\(cargoGesture.pairState(points)) result=\(result)",force:source != "view" || result != .none || points.isEmpty)
+        if enabled {applyPinch(result)}
+    }
+    override func touchesBegan(with event:NSEvent) {sampleContacts(event)}
+    override func touchesMoved(with event:NSEvent) {sampleContacts(event)}
+    override func touchesEnded(with event:NSEvent) {sampleContacts(event)}
+    override func touchesCancelled(with event:NSEvent) {if !dispatchingTouches {handleContacts([],option:false,at:event.timestamp)}}
     override func scrollWheel(with event:NSEvent) {
         guard desktop,!down,event.modifierFlags.contains(.option),event.momentumPhase.isEmpty else {
             super.scrollWheel(with:event);return
@@ -509,7 +698,12 @@ import Combine
 
 struct PetPreview:NSViewRepresentable {
     let pet:PetControls
-    func makeNSView(context:Context)->PetSurface {PetSurface(pet:pet,desktop:false)}
+    let cargo:CargoHub
+    func makeNSView(context:Context)->PetSurface {
+        let view=PetSurface(pet:pet,desktop:false)
+        view.cargo=cargo
+        return view
+    }
     func updateNSView(_ v:PetSurface,context:Context) {v.invalidate()}
 }
 
@@ -518,6 +712,14 @@ struct PetPreview:NSViewRepresentable {
     let pet:PetControls
     private var observer:AnyCancellable?
     private var presentationObserver:NSKeyValueObservation?
+    private var pendingRecovery:DispatchWorkItem?
+    private var needsSpaceRefresh=false
+    private var suspended=false
+    private var reconciling=false
+    private var wantsDesktop:Bool {
+        pet.visible && !pet.presenting &&
+            !(pet.hideFullScreen && NSApp.currentSystemPresentationOptions.contains(.fullScreen))
+    }
     var onMove:(()->Void)?
     private var oldHeight:Double = 0
     private struct Settle {
@@ -536,7 +738,7 @@ struct PetPreview:NSViewRepresentable {
     private var heldAt:TimeInterval?
     private var moving:Bool { pull != nil || glide != nil || docking != nil }
     var jobAnchor:CGRect? {
-        guard isVisible else {return nil}
+        guard isVisible, !suspended, wantsDesktop else {return nil}
         guard let transition=surface.placement else {return frame}
         // Follow the actual portrait instead of its square rotation envelope.
         let portrait=CGRect(x:128,y:15,width:800,height:1420).applying(transition.world)
@@ -546,6 +748,17 @@ struct PetPreview:NSViewRepresentable {
         if !visible.isNull && visible.width>8 && visible.height>8 {return visible}
         return CGRect(x:transition.focus.x-25,y:frame.maxY-40,width:50,height:40)
     }
+    // Handle the event at the window boundary, without requiring a key window
+    // or changing the first responder in the foreground editor.
+    override func sendEvent(_ event:NSEvent) {
+        if let trace=surface.cargo?.trace,trace.running {trace.eventReceived(event,source:"panel")}
+        if event.type == .magnify {surface.magnify(with:event);return}
+        if event.type == .gesture {
+            surface.dispatchTouches(event) {super.sendEvent(event)}
+            return
+        }
+        super.sendEvent(event)
+    }
     override var canBecomeKey:Bool{false}
     override var canBecomeMain:Bool{false}
     init(_ state:PetControls) {
@@ -553,11 +766,15 @@ struct PetPreview:NSViewRepresentable {
         super.init(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         isOpaque=false;backgroundColor = .clear;hasShadow=false;hidesOnDeactivate=false
         isFloatingPanel=true;isReleasedWhenClosed=false;animationBehavior = .none
+        acceptsMouseMovedEvents=true
         // fullScreenNone can prevent a non-activating panel from joining the
         // current Space even when macOS reports normal presentation.
-        collectionBehavior=[.canJoinAllSpaces,.ignoresCycle]
+        // The pet is a desktop object. Hiding the workbench or other apps
+        // must not remove it, and Exposé should not treat it as a transient panel.
+        canHide=false
+        collectionBehavior=[.canJoinAllSpaces,.ignoresCycle,.stationary]
         presentationObserver=NSApp.observe(\.currentSystemPresentationOptions,options:[.new]) { [weak self] _,_ in
-            DispatchQueue.main.async { self?.sync() }
+            DispatchQueue.main.async { self?.sync();self?.scheduleRecovery() }
         }
         contentView=surface
         surface.holding = { [weak self] pressed in self?.pauseSettle(pressed) }
@@ -568,27 +785,94 @@ struct PetPreview:NSViewRepresentable {
         let center=NotificationCenter.default
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(sleeping),name:NSWorkspace.screensDidSleepNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(recheck),name:NSWorkspace.screensDidWakeNotification,object:nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(recheck),name:NSWorkspace.didWakeNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(sleeping),name:NSWorkspace.sessionDidResignActiveNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(recheck),name:NSWorkspace.sessionDidBecomeActiveNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(spaceChanged),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         center.addObserver(self,selector:#selector(occlusion),name:NSWindow.didChangeOcclusionStateNotification,object:self)
+        center.addObserver(self,selector:#selector(scheduleRecovery),name:NSApplication.didUnhideNotification,object:nil)
+        center.addObserver(self,selector:#selector(scheduleRecovery),name:NSApplication.didBecomeActiveNotification,object:nil)
     }
-    @objc private func occlusion(){surface.pause(!isVisible || !occlusionState.contains(.visible))}
+    @objc private func occlusion(){
+        surface.pause(suspended || !isVisible || !occlusionState.contains(.visible))
+        if !isVisible && wantsDesktop && !suspended && !reconciling {
+            onMove?()
+            scheduleRecovery()
+        }
+    }
     var clearTransientWindows:(()->Void)?
-    @objc private func spaceChanged(){clearTransientWindows?();sync();occlusion()}
-    @objc private func sleeping(){clearTransientWindows?();interrupt();surface.pause(true)}
-    @objc private func recheck(){clearTransientWindows?();oldHeight=0;sync();surface.pause(!isVisible)}
+    @objc private func spaceChanged(){
+        needsSpaceRefresh=true
+        surface.cargo?.trace.record("space changed active=\(NSApp.isActive) paused=\(surface.paused) onSpace=\(isOnActiveSpace)")
+        surface.cargo?.resetSpaceGesture()
+        clearTransientWindows?()
+        sync()
+        occlusion()
+        surface.resetSpaceInput()
+        scheduleRecovery()
+    }
+    @objc private func sleeping(){
+        suspended=true
+        pendingRecovery?.cancel()
+        clearTransientWindows?()
+        interrupt()
+        surface.pause(true)
+        onMove?()
+    }
+    @objc private func recheck(){
+        suspended=false
+        clearTransientWindows?()
+        oldHeight=0
+        sync()
+        surface.pause(!isVisible)
+        scheduleRecovery()
+    }
+    // AppKit can report the outgoing Space or screen while a transition is
+    // still running. Reconcile once after it settles. Occlusion by a normal
+    // window is intentional when the user disabled floating, not a lost pet.
+    @objc private func scheduleRecovery() {
+        pendingRecovery?.cancel()
+        guard !suspended else {return}
+        let item=DispatchWorkItem { [weak self] in self?.restoreIfNeeded() }
+        pendingRecovery=item
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.5,execute:item)
+    }
+    func restoreIfNeeded() {
+        guard !suspended,!moving,freeGrab==nil,!reconciling else {return}
+        reconciling=true
+        defer {reconciling=false}
+        if wantsDesktop {
+            if !NSScreen.screens.contains(where: { Self.overlap($0.visibleFrame,frame)>0 }) {
+                oldHeight=0
+            }
+            if isVisible && !isOnActiveSpace {orderOut(nil)}
+        }
+        sync()
+        if needsSpaceRefresh {
+            needsSpaceRefresh=false
+            // During the animation occlusion and isOnActiveSpace can disagree.
+            // A visible panel may still be paused with no scheduled frame.
+            if wantsDesktop,isVisible,isOnActiveSpace {
+                surface.pause(!occlusionState.contains(.visible))
+                if !surface.paused {surface.refreshSpaceHit()}
+            }
+            surface.cargo?.trace.record("space settled active=\(NSApp.isActive) paused=\(surface.paused) onSpace=\(isOnActiveSpace) visible=\(isVisible)")
+        }
+        onMove?()
+    }
     func prepareFlight(){interrupt();surface.cancelInput()}
     func resetPosition(){interrupt();pet.edge=nil;pet.lastPosition=nil;oldHeight=0;pet.pass=false;pet.visible=true;sync()}
     func sync() {
-        let fullScreen=NSApp.currentSystemPresentationOptions.contains(.fullScreen)
-        let hide = !pet.visible || pet.presenting || (pet.hideFullScreen && fullScreen)
-        let behavior:NSWindow.CollectionBehavior=pet.hideFullScreen ? [.canJoinAllSpaces,.ignoresCycle]:[.canJoinAllSpaces,.ignoresCycle,.fullScreenAuxiliary]
-        if collectionBehavior != behavior {collectionBehavior=behavior}
+        let hide = !wantsDesktop
+        var behavior:NSWindow.CollectionBehavior=[.canJoinAllSpaces,.ignoresCycle,.stationary]
+        if !pet.hideFullScreen {behavior.formUnion([.fullScreenAuxiliary,.canJoinAllApplications])}
+        let changedBehavior=collectionBehavior != behavior
+        if changedBehavior {collectionBehavior=behavior}
         if (moving || freeGrab != nil) && (hide || pet.frozen || pet.pass || !pet.peekEnabled || oldHeight != pet.height) {
             interrupt()
         }
         if hide {if isVisible {surface.closeOverlay?();orderOut(nil);onMove?()};surface.pause(true);return}
+        guard !suspended else {surface.pause(true);return}
         if !pet.peekEnabled && pet.edge != nil {
             pet.edge=nil;oldHeight=0
         }
@@ -616,9 +900,9 @@ struct PetPreview:NSViewRepresentable {
             settle()
         }
         let desired:NSWindow.Level=pet.inFront ? .floating:.normal
-        let updateAnchor=level != desired || !isVisible
+        let updateAnchor=changedBehavior || level != desired || !isVisible
         if level != desired {level=desired}
-        if pet.pass {surface.closeOverlay?();ignoresMouseEvents=true}
+        if pet.pass {surface.stopPinch();surface.closeOverlay?();ignoresMouseEvents=true}
         if !isVisible {orderFrontRegardless();surface.pause(false)}
         if updateAnchor {onMove?()}
         surface.invalidate()

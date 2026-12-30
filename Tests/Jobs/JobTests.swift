@@ -546,21 +546,30 @@ private struct JobTests {
         try await Task.sleep(for:.milliseconds(120))
         precondition(panel.frame != dragged)
         print("PASS reduced motion, follow pet level and position while folded, preserve separately dragged card position")
+        let restoredAnchor=anchor
         anchor=nil
         store.followPetIfNeeded()
-        try await Task.sleep(for:.milliseconds(100))
         precondition(!dot.isVisible && panel.isVisible)
         store.collapsed=true
         try await Task.sleep(for:.milliseconds(100))
-        precondition(dot.isVisible && dot.level == .normal && !panel.isVisible)
+        precondition(!dot.isVisible && !panel.isVisible && store.collapsed)
+        anchor=restoredAnchor
+        store.followPetIfNeeded()
+        try await observe("restore thought with pilot") {dot.isVisible && !panel.isVisible}
         click(dot,x:32,y:20)
-        try await Task.sleep(for:.milliseconds(120))
-        precondition(panel.isVisible && !dot.isVisible)
-        print("PASS independent panel remains reachable when pet hidden")
+        try await observe("expanded cards after recovery") {panel.isVisible && dot.isVisible}
+        print("PASS hidden pilot removes thought, preserves expanded cards and restores folded state")
         store.testingOverlay.reduceMotion=false
         store.collapsed=true
-        try await Task.sleep(for:.milliseconds(60))
-        precondition(store.testingOverlay.flight != nil)
+        try await observe("fold before pilot hides") {store.testingOverlay.flight != nil}
+        anchor=nil
+        store.followPetIfNeeded()
+        precondition(store.testingOverlay.flight==nil && !dot.isVisible && !panel.isVisible)
+        anchor=restoredAnchor
+        store.followPetIfNeeded()
+        try await observe("restore after interrupted fold") {dot.isVisible && !panel.isVisible}
+        store.collapsed=false
+        try await observe("unfold before presentation") {store.testingOverlay.flight != nil}
         store.suppressOverlay=true
         precondition(!panel.isVisible && !dot.isVisible && store.testingOverlay.flight==nil)
         store.collapsed=false

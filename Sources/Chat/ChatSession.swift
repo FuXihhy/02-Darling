@@ -31,6 +31,9 @@ struct ChatTurn: Identifiable {
         }
         return ChatProfile(p)
     }
+    var cargoExecutable:URL? {
+        ChatCLI.executable(.codex,override:Self.load(.codex,prefs).executable)
+    }
     @Published private(set) var provider: ChatProvider
     @Published var profile: ChatProfile {
         didSet {
