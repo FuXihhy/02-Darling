@@ -10,6 +10,7 @@ namespace Darling;
 internal sealed partial class Portrait : FrameworkElement
 {
     static readonly BitmapImage plate = new(new Uri("pack://application:,,,/Portrait.png"));
+    internal static BitmapSource Artwork => plate;
     static readonly Dictionary<string, Geometry> paths = LoadPaths();
     static readonly Dictionary<string, Brush> paints = new();
     static readonly Rect source = new(0, 0, 1064, 1478);
@@ -86,48 +87,54 @@ internal sealed partial class Portrait : FrameworkElement
     static void Leg(DrawingContext g, Motion m, bool left)
     {
         var f = left ? m.left : m.right;
+        if (f.forward <= 0)
+        {
+            StandingLeg(g, m, left, f);
+            return;
+        }
+        var leg = StrideLeg.Solve(m, left);
+        if (leg.Profile < 1)
+        {
+            // Register both boot surfaces at the same ankle, including
+            // when a jump interrupts a run with the foot already pitched.
+            var shift = leg.Ankle - StrideLeg.RotatedHinge(left, f.toe);
+            f.travel = shift.X; f.lift = -shift.Y;
+            g.PushOpacity(Min(1, 2 * (1 - leg.Profile)));
+            StandingLeg(g, m, left, f);
+            g.Pop();
+            g.PushOpacity(Min(1, 2 * leg.Profile));
+        }
+        DrawStride(g, m, left, leg);
+        if (leg.Profile < 1) g.Pop();
+    }
+    static void StandingLeg(DrawingContext g, Motion m, bool left, Motion.Foot f)
+    {
         double side = left ? -1 : 1, x = left ? 402 : 635, y = left ? 1232 : 1236;
         var hip = new Point((left ? 474 : 626) + m.hipsX, 980 + m.hipsY);
         var ankle = new Point(x + f.travel, y - f.lift);
         var knee = new Point((left ? 445 : 619) + f.travel * .42 + m.hipsX * .45 + side * .13 * Max(0, m.hipsY), hip.Y + (ankle.Y - hip.Y) * .56);
-        if (f.forward > 0)
-        {
-            var delta = ankle - hip;
-            var bend = Sqrt(Max(0, 204 * 204 - delta.LengthSquared / 4)) / Max(1, delta.Length);
-            knee = hip + delta * .5 + new Vector(delta.Y, -delta.X) * bend * f.bearing;
-        }
         Point Rim(double a, double b) => Motion.Rotate(new Point(a, b), x, y, f.toe) + new Vector(f.travel, -f.lift);
+        var inner = Rim(left ? 442 : 590, left ? 1248 : 1247);
         var shape = new StreamGeometry();
         using (var c = shape.Open())
         {
             c.BeginFigure(new Point(hip.X + side * 75, hip.Y), true, true);
             c.BezierTo(new(knee.X + 46 * side, knee.Y + 32), new(knee.X + 46 * side, knee.Y - 26), Rim(left ? 360 : 680, left ? 1229 : 1236), true, true);
-            c.LineTo(Rim(left ? 442 : 590, left ? 1248 : 1247), true, true);
+            c.LineTo(inner, true, true);
             c.BezierTo(new(knee.X - 46 * side, knee.Y - 11), new(knee.X - 46 * side, knee.Y + 19), new(hip.X - side * 69, hip.Y), true, true);
         }
-        g.DrawGeometry(Paint("4E4248"), Line("1C131B", 6), shape);
+        g.DrawGeometry(Stocking(hip, ankle, 0), Line("1C131B", 6), shape);
+        var shade = new StreamGeometry();
+        using (var c = shade.Open())
+        {
+            c.BeginFigure(new(hip.X - side * 54, hip.Y), true, true);
+            c.LineTo(new(knee.X - side * 37, knee.Y), true, false);
+            c.LineTo(new(inner.X + side * 13, inner.Y), true, false);
+            c.LineTo(inner, true, false);
+            c.LineTo(new(hip.X - side * 94, hip.Y), true, false);
+        }
+        g.PushClip(shape); g.DrawGeometry(Paint("4F130E1B"), null, shade); g.Pop();
         g.PushTransform(new TranslateTransform(f.travel, -f.lift)); Rotate(g, x, y, f.toe); Draw(g, left ? "bootL" : "bootR"); g.Pop(); g.Pop();
-    }
-    static void Arm(DrawingContext g, Motion m, bool left)
-    {
-        if (left)
-        {
-            Rotate(g, 401, 655, m.leftArm); Draw(g, "sleeveL");
-            Rotate(g, 325, 757, m.leftElbow); Rotate(g, 389, 851, m.freeWrist);
-            Draw(g, "fist"); g.Pop(); Draw(g, "cuffL"); g.Pop(); g.Pop();
-        }
-        else
-        {
-            Rotate(g, 604, 657, m.rightArm); Draw(g, "sleeveR");
-            Rotate(g, 675, 766, m.rightElbow); Draw(g, "cuffR");
-            Rotate(g, 761, 712, m.wrist); Draw(g, "hand");
-            if (m.spin != 0)
-            {
-                Rotate(g, 741, 581, m.spin);
-                g.PushClip(new EllipseGeometry(new Point(741, 581), 31, 31)); g.DrawImage(plate, source); g.Pop(); g.Pop();
-            }
-            g.Pop(); g.Pop(); g.Pop();
-        }
     }
     static void Face(DrawingContext g, Motion m, string action)
     {
@@ -136,6 +143,9 @@ internal sealed partial class Portrait : FrameworkElement
         if (m.music > 0) AccessoryArt.Headset(g, m.music, m.clock);
     }
     public string Edge = "";
+    public EdgePose? EdgeView;
+    double Reveal => EdgeView is not { } moving ? (Edge == "" ? 1 : 0)
+        : moving.Edge == "top" ? (moving.Angle == 0 ? 1 : 0) : Motion.Smooth(8 * moving.Open);
     public Motion? Pose;
     public string Action = "";
     public double Phase, PatSide = 1;
@@ -147,7 +157,7 @@ internal sealed partial class Portrait : FrameworkElement
             .CopyPixels(new Int32Rect(0, 0, 1064, 511), bytes, 1064 * 4, 0);
         return bytes;
     }
-    public double Unit => Edge switch
+    public double Unit => EdgeView?.Scale ?? Edge switch
     {
         "left" or "right" => Min(ActualWidth / 700, ActualHeight / 1030),
         "top" or "bottom" => Min(ActualWidth / 1030, ActualHeight / 700),
@@ -159,20 +169,37 @@ internal sealed partial class Portrait : FrameworkElement
     {
         double s = Unit;
         var matrix = Matrix.Identity;
+        if (EdgeView is { } moving)
+        {
+            // Fade the pendulum in about the actual grab. A fully tucked
+            // face stays stable when the pointer moves along a boundary.
+            double swing = m.Carry.Angle * Motion.Smooth((moving.Open - .58) / .42);
+            if (swing != 0)
+                matrix.RotateAt(swing * 180 / PI, m.Carry.Grip.X, m.Carry.Grip.Y);
+            return matrix * moving.Map;
+        }
         if (Edge == "")
         {
+            if (m.bed == 0) matrix = m.Carry.Transform;
             matrix.Scale(s, s); matrix.Translate(ActualWidth / 2 - 502 * s, ActualHeight / 2 - 630 * s);
             return matrix;
         }
-        var depth = (Edge == "right" ? 548 : Edge == "left" ? 555 : 558) - m.ribOffset - (Action == "pat" ? 11 * m.fond : 0);
+        var depth = EdgePose.Depth(Edge) - m.ribOffset * .94 / .80 - (Action == "pat" ? 11 * m.fond : 0)
+            - (Action == "land" ? 29 * Sin(Phase * 2 * PI) * Pow(1 - Phase, 2) * (Edge is "left" or "right" ? 1 : 1.8) : 0);
         matrix.Translate(-520, -depth);
-        matrix.Rotate(((Edge switch { "left" => 1.02, "right" => -1.30, "top" => PI - .16, _ => -.085 }) +
+        matrix.Rotate((EdgePose.Turn(Edge) +
             (Action == "pat" ? .48 * m.headTilt : 0)) * 180 / PI);
         matrix.Scale(s, s);
         matrix.Translate(Edge == "left" ? 0 : Edge == "right" ? ActualWidth : ActualWidth / 2, Edge == "top" ? 0 : Edge == "bottom" ? ActualHeight : ActualHeight / 2);
         return matrix;
     }
-    static Matrix Bed(Motion m) => BedArt.Transform(m.bed, Skull(m), m.clock);
+    static Matrix Bed(Motion m)
+    {
+        var matrix = BedArt.Transform(m.bed, Skull(m), m.clock);
+        if (m.bed > 0 && m.Carry.Angle != 0)
+            matrix.RotateAt(m.Carry.Angle * (1 - Motion.Smooth(m.bed / .36)) * 180 / PI, m.Carry.Grip.X, m.Carry.Grip.Y);
+        return matrix;
+    }
     static Matrix Skull(Motion m)
     {
         var matrix = Matrix.Identity;
@@ -184,7 +211,7 @@ internal sealed partial class Portrait : FrameworkElement
     internal Matrix HeadTransform()
     {
         var m = Pose!;
-        return Edge != "" ? Stage(m) : Skull(m) * Bed(m) * Stage(m);
+        return Reveal <= 0 ? Stage(m) : Skull(m) * Bed(m) * Stage(m);
     }
     public Point StagePoint(Point point)
     {
@@ -205,7 +232,7 @@ internal sealed partial class Portrait : FrameworkElement
         return sourcePoint.X is >= 190 and <= 822 && sourcePoint.Y is >= 13 and <= 510 &&
                alpha[((int)sourcePoint.Y * 1064 + (int)sourcePoint.X) * 4 + 3] > 30;
     }
-    void Hearts(DrawingContext g)
+    void Hearts(DrawingContext g, double Phase, double PatSide)
     {
         for (int n = 0; n < 3; n++)
         {
@@ -227,6 +254,18 @@ internal sealed partial class Portrait : FrameworkElement
             g.Pop(); g.Pop(); g.Pop();
         }
     }
+    void OrnamentLayer(DrawingContext g, Motion m, string key, double phase, double side, double bed)
+    {
+        if (key == "butterfly")
+        {
+            var candy = Motion.Rotate(m.Candy(), 540, 991, m.roll) + new Vector(m.hipsX, m.hipsY + m.ribOffset);
+            AccessoryArt.Butterfly(g, phase, Motion.Butterfly(phase, candy));
+        }
+        if (key is "sleepy" or "wake" or "grumpyWake") BedArt.Dozing(g, m, key, phase, bed);
+        ActionArt.Draw(g, m, key, phase);
+        if (key == "music") AccessoryArt.Music(g, phase);
+        if (key == "pat") Hearts(g, phase, side);
+    }
     public event System.Action? Painted;
     protected override void OnRender(DrawingContext g) { RenderPose(g); Painted?.Invoke(); }
     public void RenderPose(DrawingContext g)
@@ -236,11 +275,13 @@ internal sealed partial class Portrait : FrameworkElement
         if (m == null) return;
         g.PushClip(new RectangleGeometry(new Rect(RenderSize)));
         g.PushTransform(new MatrixTransform(Stage(m)));
-        if (Edge != "")
+        double reveal = Reveal;
+        if (reveal < 1)
         {
             Draw(g, "hair"); Face(g, m, Action);
-            if (Action == "pat") Hearts(g);
-            g.Pop(); g.Pop(); return;
+            if (Action == "pat") Hearts(g, Phase, PatSide);
+            if (reveal <= 0) { g.Pop(); g.Pop(); return; }
+            g.PushOpacity(reveal);
         }
         if (m.bed > 0)
         {
@@ -254,22 +295,24 @@ internal sealed partial class Portrait : FrameworkElement
         g.Pop(); g.Pop(); g.Pop();
         Leg(g, m, m.heading <= 0); Leg(g, m, m.heading > 0);
         g.PushTransform(new TranslateTransform(m.hipsX, m.hipsY + m.ribOffset)); Rotate(g, 540, 991, m.roll);
-        Draw(g, "coat");
-        if (m.cover < .4) Arm(g, m, true);
-        Rotate(g, 508, 578, m.headTilt); TurningFace(g, m, Action, Unit); g.Pop();
-        if (m.cover >= .4) Arm(g, m, true);
-        Arm(g, m, false);
-        if (Action == "butterfly") AccessoryArt.Butterfly(g, Phase, Motion.Butterfly(Phase, m.Candy()));
+        UpperBody(g, m, Action, Unit);
         g.Pop(); g.Pop();
         if (m.bed > 0)
         {
             g.Pop(); g.Pop();
             BedArt.Front(g, m.bed, m.clock);
         }
-        BedArt.Dozing(g, m, Action, Phase);
-        ActionArt.Draw(g, m, Action, Phase);
-        if (Action == "music") AccessoryArt.Music(g, Phase);
-        if (Action == "pat") Hearts(g);
+        if (m.Fading != null)
+        {
+            foreach (var item in m.Fading)
+            {
+                g.PushOpacity(item.Opacity);
+                OrnamentLayer(g, m, item.Key, item.Phase, item.Side, item.Bed);
+                g.Pop();
+            }
+        }
+        OrnamentLayer(g, m, Action, Phase, PatSide, m.bed);
+        if (reveal < 1) g.Pop();
         g.Pop(); g.Pop();
     }
 }

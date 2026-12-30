@@ -77,12 +77,31 @@ internal static partial class Connect
     {
         if (Hub.Presenting) return null;
         if (kind == 1) return Summary(names);
-        if (kind == 2) return Hub.MemorySummary;
+        if (kind == 2) return RecentExcerpt(names, DateTime.UtcNow);
         if (Hub.ShareAgenda == 0) return null;
         var lines = new List<string>();
         for (int offset = 0; offset <= 1; ++offset)
             foreach (var entry in Planner.ShareAgenda(DateTime.Today.AddDays(offset)).Take(4))
                 lines.Add(AgendaLine(offset, entry.When, entry.AllDay, names && Hub.ShareAgenda == 2 ? entry.Title : null));
+        return lines.Count == 0 ? null : string.Join("\n", lines);
+    }
+    static string? RecentExcerpt(bool names, DateTime utcNow)
+    {
+        if (!Hub.ChatEnabled || Hub.Presenting || hidden) return null;
+        var lines = new List<string>(8);
+        if (Hub.CompletedYesterday(utcNow)) lines.Add("昨天勾选过日程");
+        foreach (var job in LocalJobs)
+        {
+            var source = sources[job.Agy ? 1 : 0];
+            if (!source.Enabled || source.Error != null || source.Last is not DateTime stamp ||
+                (utcNow - stamp).TotalSeconds is < -1 or > 30 || Hub.RememberedJobAge(job, utcNow) is not int age) continue;
+            var when = age switch { 0 => "今天", 1 => "昨天", _ => $"{age} 天前" };
+            string title = names && CanName ? Short(job.Project) : "";
+            string line = when + " · " + job.Source + " 有一轮工作" + (title.Length == 0 ? "" : " · " + title);
+            if (lines.Contains(line)) continue;
+            lines.Add(line);
+            if (lines.Count == 8) break;
+        }
         return lines.Count == 0 ? null : string.Join("\n", lines);
     }
     static Message[] Messages(string input)
@@ -112,7 +131,8 @@ internal static partial class Connect
         string key = kind == Provider.Ollama ? "" : Credentials.Read(Credentials.Scope(kind, endpoint));
         return ChatHttp.Reply(kind, profile, messages, key, token);
     }
-    static void Preview(FrameworkElement source)
+    static void Preview(FrameworkElement source) => PreviewSheet(source).ShowDialog();
+    static Window PreviewSheet(FrameworkElement source)
     {
         var body = Col();
         body.Margin = new(16);
@@ -124,7 +144,8 @@ internal static partial class Connect
         var names = Check("包含可见的名称", false, _ => { });
         Excerpt? frozen = null;
         var add = Btn("附上摘要", () => { attachment = frozen; window.Close(); }, true);
-        names.Click += (_, _) => Update();
+        names.Checked += (_, _) => Update();
+        names.Unchecked += (_, _) => Update();
         var picker = Segments(attachments, 0, index => { kind = index; names.IsChecked = false; Update(); });
         void Update()
         {
@@ -143,7 +164,7 @@ internal static partial class Connect
         body.Children.Add(Col(Label("只附在下一条消息里", 13, charcoal, true), Gap(0, 11), picker, names, Gap(0, 11),
             area, Gap(0, 8), Hint("这轮消息和回复不会自动附在后续对话中。"), Gap(0, 8), actions));
         window.Closed += (_, _) => previewWindow = null;
-        window.ShowDialog();
+        return window;
     }
     public static void Chat()
     {
@@ -198,8 +219,9 @@ internal static partial class Connect
         box.VerticalContentAlignment = VerticalAlignment.Top;
         return box;
     }
-    static FrameworkElement ChatBody(Window window)
+    static FrameworkElement ChatBody(Window window, Func<Message[], CancellationToken, Task<string>>? fixture = null)
     {
+        if (fixture != null && !Hub.Testing) throw new InvalidOperationException();
         var history = Col();
         history.Margin = new(15);
         var scroll = Scroll(history);
@@ -341,9 +363,13 @@ internal static partial class Connect
             Draw();
             try
             {
-                string answer = await Reply(Messages(draft), request.Token);
+                string answer = await (fixture ?? Reply)(Messages(draft), request.Token);
                 if (request.IsCancellationRequested || session != request) return;
-                if (answer.Length > 4000) answer = answer[..4000] + "…（回复过长，已截短）";
+                if (answer.Length > 4000)
+                {
+                    var indices = StringInfo.ParseCombiningCharacters(answer);
+                    if (indices.Length > 4000) answer = answer[..indices[4000]] + "…（回复过长，已截短）";
+                }
                 turns.Add(new(draft, answer, attachment?.Kind));
                 if (turns.Count > 40) turns.RemoveAt(0);
                 draft = "";

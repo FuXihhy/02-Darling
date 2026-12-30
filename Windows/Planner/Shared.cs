@@ -122,7 +122,7 @@ internal static partial class Planner
     private static string? Link(string value)
     {
         string text = value.Trim();
-        if (IsJob(text)) return text;
+        if (IsJob(text)) return text == Job.AgyLink || Job.Valid(text["codex://threads/".Length..]) ? text : null;
         if (!Uri.TryCreate(text, UriKind.Absolute, out var uri)) return null;
         if (uri.IsFile && !uri.IsUnc && Path.IsPathFullyQualified(uri.LocalPath)) return uri.LocalPath;
         if (uri.Scheme is "https" or "http" && !string.IsNullOrEmpty(uri.Host)) return uri.AbsoluteUri;

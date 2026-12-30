@@ -161,7 +161,9 @@ internal static class Sound
     public static bool Playing => noise != null || music != null || preparing != null;
     public static bool Focusing => s.Until.HasValue;
     public static string Label => complete ? "已完成" : s.Paused != null || Focusing ? Clock(Seconds) : "专注";
-    static int Seconds => s.Until != null ? Max(0, (int)Ceiling((s.Until.Value - DateTime.UtcNow).TotalSeconds)) : s.Paused ?? s.Minutes * 60;
+    static int Seconds => complete ? 0 : s.Until != null
+        ? (int)Ceiling(Clamp((s.Until.Value - DateTime.UtcNow).TotalSeconds, 0, s.Minutes * 60))
+        : s.Paused ?? s.Minutes * 60;
     static string Clock(int seconds) => TimeSpan.FromSeconds(Max(0, seconds)).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"mm\:ss");
     public static void Restore()
     {
@@ -213,20 +215,27 @@ internal static class Sound
     }
     static void StopMusic() { music?.Close(); music = null; }
     public static void Stop() { StopNoise(); StopMusic(); stopAt = null; gain = 1; Refresh(); }
+    static void PlayFile(MediaPlayer player, string path)
+    {
+        // In isolated checks the controls still own real players and volumes,
+        // but never connect a file or start an audio stream.
+        if (Hub.Testing) return;
+        player.Open(new Uri(path)); player.Play();
+    }
     static async void StartNoise()
     {
         WatchOutput(); StopNoise(); using var c = new System.Threading.CancellationTokenSource(); preparing = c; var scene = s.Scene;
         Refresh();
         try
         {
-            byte[] bytes = await Task.Run(() => Ambience.Wave(scene, 36, c.Token));
+            byte[] bytes = Hub.Testing ? Ambience.Wave(scene, 2) : await Task.Run(() => Ambience.Wave(scene, 36, c.Token));
             if (c.IsCancellationRequested) return;
             generated = Path.Combine(Hub.Root, "noise-" + Guid.NewGuid().ToString("N") + ".wav");
             File.WriteAllBytes(generated, bytes);
             var p = noise = new MediaPlayer(); p.Volume = s.Noise;
             p.MediaEnded += (_, _) => { if (noise == p) { p.Position = TimeSpan.Zero; p.Play(); } };
             p.MediaFailed += (_, _) => { if (noise == p) { StopNoise(); issue = "无法播放环境声，请检查输出设备。"; Refresh(); } };
-            p.Open(new Uri(generated)); p.Play(); SleepFromNow();
+            PlayFile(p, generated); SleepFromNow();
         }
         catch (OperationCanceledException) { }
         catch (Exception) { StopNoise(); issue = "环境声准备失败，请检查本地数据目录和输出设备。"; }
@@ -244,7 +253,7 @@ internal static class Sound
             var p = music = new MediaPlayer(); p.Volume = s.Music * gain;
             p.MediaEnded += (_, _) => { if (music == p) Track(s.Track + (s.One ? 0 : 1), true); };
             p.MediaFailed += (_, _) => { if (music == p) { StopMusic(); issue = "无法播放，请检查文件或系统解码器。"; Refresh(); } };
-            p.Open(new Uri(s.Tracks[s.Track])); p.Play();
+            PlayFile(p, s.Tracks[s.Track]);
             if (!continuing) SleepFromNow();
         }
         Refresh();
@@ -396,12 +405,13 @@ internal static class Sound
             body.Children.Add(Apart(buttons, Switch("单曲循环", s.One, v => { s.One = v; Save(); })));
         }
         body.Children.Add(VolumeRow(s.Music, v => s.Music = v)); body.Children.Add(Separator());
-        sleep = Text(stopAt.HasValue ? Clock((int)(stopAt.Value - DateTime.UtcNow).TotalSeconds) : "", 12, Muted); sleep.Margin = new Thickness(9, 0, 0, 0);
+        sleep = Text(SleepLabel(), 12, Muted); sleep.Margin = new Thickness(9, 0, 0, 0);
         body.Children.Add(Apart(Row(Caption("moon.zzz", "定时关闭"), sleep), Choice(times.Select(v => v == 0 ? "不定时" : v + " 分钟").ToArray(), Array.IndexOf(times, s.Sleep),
-            i => { s.Sleep = times[i]; Save(); SleepFromNow(true); })));
+            i => { s.Sleep = times[i]; Save(); SleepFromNow(true); sleep.Text = SleepLabel(); })));
         if (issue != "") body.Children.Add(Text(issue, 12, Red));
         mixer.Content = PopupBody(body);
     }
+    static string SleepLabel() => stopAt.HasValue ? Clock((int)Ceiling((stopAt.Value - DateTime.UtcNow).TotalSeconds)) : "";
     static readonly int[] presets = [25, 45, 60];
     public static void Focus()
     {
@@ -424,7 +434,12 @@ internal static class Sound
         int InputValue() => customBox == null ? s.Minutes : int.TryParse(customBox.Text.Normalize(NormalizationForm.FormKC), out int n) ? n : 0;
         var start = Btn(Focusing ? "暂停" : s.Paused != null ? "继续专注" : complete ? $"再来 {s.Minutes} 分钟" : "开始专注", () =>
         {
-            if (Focusing) { s.Paused = Max(1, Seconds); s.Until = null; }
+            if (Focusing)
+            {
+                int left = Seconds;
+                if (left == 0) { Tick(); return; }
+                s.Paused = left; s.Until = null;
+            }
             else
             {
                 int n = InputValue(); if (n is < 1 or > 240) return;
@@ -454,7 +469,12 @@ internal static class Sound
                     int n = InputValue(); bool ok = n is >= 1 and <= 240; start.IsEnabled = ok;
                     remaining!.Text = ok ? Clock(n * 60) : "--:--"; message.Text = ok ? "1–240 分钟" : "请输入 1–240 的整数"; message.Foreground = ok ? Muted : Red;
                 };
-                var adjust = Row(field, Text("分钟"), Btn("−", () => field.Text = Max(1, InputValue() - 1).ToString()), Btn("＋", () => field.Text = Min(240, InputValue() + 1).ToString()));
+                void Step(int delta)
+                {
+                    int n = InputValue();
+                    field.Text = Clamp((n is >= 1 and <= 240 ? n : s.Minutes) + delta, 1, 240).ToString();
+                }
+                var adjust = Row(field, Text("分钟"), Btn("−", () => Step(-1)), Btn("＋", () => Step(1)));
                 body.Children.Add(Apart(message, adjust));
                 field.Loaded += (_, _) => { field.Focus(); field.SelectAll(); };
             }
@@ -482,9 +502,133 @@ internal static class Sound
             double left = (until - DateTime.UtcNow).TotalSeconds;
             if (left <= 0) Stop(); else if (left < 5) { gain = left / 5; Volume(); }
         }
-        if (sleep != null) sleep.Text = stopAt.HasValue ? Clock((int)(stopAt.Value - DateTime.UtcNow).TotalSeconds) : "";
+        if (sleep != null) sleep.Text = SleepLabel();
         if (remaining != null && !complete && customBox == null) remaining.Text = Clock(Seconds);
         if (focusProgress != null) focusProgress.Width = Clamp(1 - Seconds / (60d * s.Minutes), 0, 1) * 310;
+    }
+    internal static void CheckControls()
+    {
+        if (!Hub.Testing || Playing) throw new InvalidOperationException("Sound checks require an isolated, idle session.");
+        static void Check(bool ok, string name)
+        {
+            if (!ok) throw new InvalidOperationException("Sound controls: " + name);
+        }
+        static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+        {
+            if (root is T control) yield return control;
+            foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+                foreach (var match in Find<T>(child)) yield return match;
+        }
+        static IEnumerable<T> Controls<T>() where T : DependencyObject => Find<T>((timer ?? mixer)!);
+        static Button ButtonNamed(string label) => Controls<Button>().Single(b =>
+            b.Content as string == label || System.Windows.Automation.AutomationProperties.GetName(b) == label);
+        static void Click(string name)
+        {
+            var button = ButtonNamed(name);
+            Check(button.IsEnabled, "disabled button " + name);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        static void Toggle(string name)
+        {
+            var box = Controls<CheckBox>().Single(b => b.Content as string == name);
+            var peer = new System.Windows.Automation.Peers.CheckBoxAutomationPeer(box);
+            ((System.Windows.Automation.Provider.IToggleProvider)peer).Toggle();
+        }
+        static void Anchor(bool focus) => Hub.SoundAnchor(focus).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var saved = (s, complete, issue, custom);
+        var a = Path.Combine(Hub.Root, "qa-a.wav");
+        var b = Path.Combine(Hub.Root, "qa-b.wav");
+        try
+        {
+            CloseTools(); complete = false; s = new Settings();
+            Anchor(true);
+            Check(timer is { IsVisible: true, WindowStyle: WindowStyle.None } && mixer == null, "open timer from sidebar");
+            foreach (int minutes in new[] { 45, 60, 25 })
+            {
+                Click(minutes + " 分");
+                Check(s.Minutes == minutes && remaining!.Text == Clock(minutes * 60), "preset " + minutes);
+                Click("开始专注");
+                Check(Focusing && Seconds <= minutes * 60 && Seconds > minutes * 60 - 4, "start " + minutes);
+                Click("暂停"); int left = Seconds;
+                Check(!Focusing && s.Paused == left && Label == Clock(left), "pause");
+                Restore();
+                Check(s.Paused == left, "reload pause");
+                Click("继续专注");
+                Check(Focusing && s.Paused == null && Seconds <= left, "resume");
+                Click("结束");
+                Check(!Focusing && Label == "专注" && focusProgress == null, "end");
+            }
+            Click("自定义");
+            foreach (var input in new[] { "", "0", "-1", "241", "1.2", "abc", "2147483647" })
+            {
+                customBox!.Text = input; Tick();
+                Check(!ButtonNamed("开始专注").IsEnabled && remaining!.Text == "--:--", "invalid input " + input);
+            }
+            Click("＋"); Check(customBox!.Text == "26", "step after invalid input");
+            customBox.Text = " ２４０ "; Click("＋");
+            Check(customBox.Text == "240" && remaining!.Text == "4:00:00", "upper limit");
+            Click("开始专注"); Check(s.Minutes == 240 && Focusing, "custom maximum");
+            s.Until = DateTime.UtcNow.AddDays(1); Click("暂停");
+            Check(s.Paused == 14400, "clock rollback capped at duration");
+            Click("结束");
+            customBox!.Text = "１"; Click("−");
+            Check(customBox.Text == "1" && remaining!.Text == "01:00", "lower limit");
+            Toggle("到时淡出背景声音"); Click("开始专注");
+            s.Until = DateTime.UtcNow.AddSeconds(30); Tick();
+            Check(focusProgress?.Width is >= 150 and <= 170 && s.Fade, "progress and fade");
+
+            Anchor(false);
+            Check(timer == null && mixer is { IsVisible: true, WindowStyle: WindowStyle.None } && Focusing, "switch popovers without stopping focus");
+            Check(!Playing && !ButtonNamed("全部停止").IsEnabled, "initial silence");
+            var scene = Controls<ComboBox>().First();
+            Check(scene.Items.Count == 12, "scene count");
+            for (int i = 0; i < 12; i++) { scene.SelectedIndex = i; Check(s.Scene == i, "select " + i); }
+            Click("播放或停止环境音");
+            Check(Playing && noise != null && File.Exists(generated) && ButtonNamed("全部停止").IsEnabled, "prepare ambient sound");
+            var duration = Controls<ComboBox>().Last();
+            for (int i = times.Length - 1; i >= 0; i--)
+            {
+                duration.SelectedIndex = i;
+                Check(s.Sleep == times[i] && (i == 0 ? stopAt == null && sleep!.Text == "" :
+                    stopAt != null && Math.Abs((stopAt.Value - DateTime.UtcNow).TotalMinutes - times[i]) < .05), "sleep timer " + i);
+            }
+            duration.SelectedIndex = 1;
+            var deadline = stopAt; var old = generated;
+            Controls<ComboBox>().First().SelectedIndex = 0;
+            Check(deadline == stopAt && !File.Exists(old) && File.Exists(generated), "scene switch preserves deadline");
+            File.Copy(generated!, a); File.Copy(generated!, b);
+            s.Tracks = [a, b]; Refresh();
+            Click("上一首"); Check(s.Track == 1 && music == null, "previous wraps");
+            Click("播放或停止音乐"); Click("下一首");
+            Check(music != null && s.Track == 0 && noise != null && stopAt == deadline, "independent players and next wraps");
+            Toggle("单曲循环");
+            var sliders = Controls<Slider>().ToArray();
+            sliders[0].Value = .42; sliders[1].Value = .17;
+            Check(s.One && Math.Abs(noise!.Volume - .42) < .001 && Math.Abs(music!.Volume - .17) < .001, "independent channel levels");
+            Click("播放或停止音乐"); Check(noise != null && music == null, "music stops alone");
+            Click("播放或停止音乐"); Click("播放或停止环境音");
+            Check(music != null && noise == null && generated == null, "noise stops alone");
+            Click("全部停止");
+            Check(!Playing && stopAt == null && Focusing && gain == 1, "stop leaves focus active");
+            Click("播放或停止环境音"); Anchor(true);
+            s.Until = DateTime.UtcNow.AddSeconds(-1); Click("暂停");
+            Check(complete && !Focusing && s.Paused == null && remaining!.Text == "00:00" && Label == "已完成", "pause at expiry");
+            Check(stopAt != null && (stopAt.Value - DateTime.UtcNow).TotalSeconds is > 0 and <= 5, "focus fade deadline");
+            stopAt = DateTime.UtcNow.AddSeconds(2.5); Tick();
+            Check(gain is > .35 and <= .51 && Math.Abs(noise!.Volume - .42 * gain) < .001, "fade gain");
+            stopAt = DateTime.UtcNow.AddSeconds(-1); Tick();
+            Check(!Playing && gain == 1 && generated == null && stopAt == null, "fade ends in silence");
+            Click("再来 1 分钟"); Check(Focusing && !complete, "repeat completed session");
+            s.Until = DateTime.UtcNow.AddSeconds(-1); Tick(); Click("更换时长");
+            Check(!complete && !Focusing && customBox?.Text == "1", "change duration after completion");
+            Anchor(true); Check(timer == null && mixer == null, "close timer from sidebar");
+            Console.WriteLine("PASS focus and sound controls · 3 presets / custom 1–240 / pause, resume, expiry and repeat / 12 scenes / 8 sleep settings / silent two-channel levels, stop and fade");
+        }
+        finally
+        {
+            CloseTools(); Stop(); File.Delete(a); File.Delete(b);
+            (s, complete, issue, custom) = saved; Save();
+        }
     }
     public static void Test()
     {

@@ -103,7 +103,7 @@ internal static class BedArt
         Lock(531, 818, 359, fall + .47 * tuck);
     }
 
-    public static void Dozing(DrawingContext g, Motion pose, string action, double phase)
+    public static void Dozing(DrawingContext g, Motion pose, string action, double phase, double bed)
     {
         if (pose.sleepy <= 0 || action is not ("sleepy" or "wake" or "grumpyWake")) return;
         var rest = pose.sleepy * (action == "sleepy" ? Motion.Smooth((phase * 37.4 - 2.15) / .46) : 1);
@@ -114,7 +114,7 @@ internal static class BedArt
             if (u <= 0 || u >= 1) continue;
             var size = 53 + u * 25;
             g.PushOpacity(Sin(PI * u) * rest * .90);
-            g.PushTransform(new MatrixTransform(size, 0, 0, size, 910 + u * 82 - 761 * pose.bed, 348 - u * 246 + 349 * pose.bed));
+            g.PushTransform(new MatrixTransform(size, 0, 0, size, 910 + u * 82 - 761 * bed, 348 - u * 246 + 349 * bed));
             g.DrawDrawing(snooze);
             g.Pop();
             g.Pop();

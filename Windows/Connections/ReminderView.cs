@@ -86,7 +86,9 @@ internal static partial class Connect
         }
         void UpdateChoices()
         {
-            choices.Child = Planner.ReminderChoices(offsets, values => { offsets = values; RefreshTime(); }, Expired);
+            // Keep the editor alive so a date change doesn't discard muted selections.
+            if (choices.Child is FrameworkElement { Tag: Action update }) update();
+            else choices.Child = Planner.ReminderChoices(offsets, values => { offsets = values; RefreshTime(); }, Expired);
             RefreshTime();
         }
         void UpdateDate()

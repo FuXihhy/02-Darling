@@ -9,6 +9,7 @@ namespace Darling;
 internal static partial class Hub
 {
     [DllImport("user32.dll")] static extern nint SendMessageW(nint hwnd, int message, nint state, nint packed);
+    internal static bool NonInteractive(Window w) => (GetWindowLongW(Handle(w), -20) & 32) != 0;
     static nint Handle(Window w) => new WindowInteropHelper(w).Handle;
     static void MoveOverPet(Point local, int state = 0)
     {
@@ -27,7 +28,7 @@ internal static partial class Hub
     {
         void Reset()
         {
-            Play(""); leaving = null; blinkAt = Time + 10; blinkStart = -1; direct.Clear(); ignoreUntil = 0;
+            Play(""); handoff.Reset(); blinkAt = Time + 10; blinkStart = -1; direct.Clear(); ignoreUntil = 0;
             Pump(); Frame(); Pump();
         }
         Go("我的 02"); Reset();
@@ -47,11 +48,12 @@ internal static partial class Hub
         Assert(!cells.Values.Any(v => v.cell.TransformToAncestor(pageHost).TransformBounds(new Rect(v.cell.RenderSize)).Bottom > pageHost.ActualHeight - 136), "unobscured last gallery row");
         Capture((FrameworkElement)Main.Content, "我的 02", write);
         Capture((FrameworkElement)VisualTreeHelper.GetChild(Main, 0), "dashboard", write);
-        Main.Width = 850; Main.Height = 601; Pump();
+        var initialWidth = Main.Width; var initialHeight = Main.Height;
+        Main.Width = Main.MinWidth; Main.Height = Main.MinHeight; Pump();
         Assert(cells.Values.All(v => v.cell.ActualHeight is >= 25 and <= 37), "compact action heights");
         Assert(playButton!.TranslatePoint(new Point(), pageHost).Y + playButton.ActualHeight < pageHost.ActualHeight - 105, "compact playback controls");
         Capture((FrameworkElement)Main.Content, "compact", write);
-        Main.Width = 942; Main.Height = 654; Pump();
+        Main.Width = initialWidth; Main.Height = initialHeight; Pump();
         minus!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); Assert(O.Height == 232, "shrink by ten");
         plus!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); Assert(O.Height == 242, "grow by ten");
         Point OnFace(int y) => actor.HeadTransform().Transform(new Point(480, y));
@@ -109,6 +111,9 @@ internal static partial class Hub
         Play("land"); Frame(); Assert(next.Count == 1 && actor.Pose!.lids > .9, "sleep preserved through landing");
         Reset(); var standing = PetBounds; Play("runLeft"); began = Time - 1.5; Frame();
         Assert(PetBounds == standing && actor.Pose!.turn > .99, "turn left without changing saved position"); Reset();
+        EdgeChecks(write);
+        OrbitChecks();
+        SpeechChecks();
         Console.WriteLine("PASS mouse messages · 6 sizes × 2 directions / 4 edges / both sleep poses / preview / drag / one-way / body / pass / queue");
     }
 
@@ -187,6 +192,9 @@ internal static partial class Hub
                 var turn = ticks.Zip(ticks.Skip(1), (a, b) => (b - a) * 1000).Order().ToArray();
                 Assert(ticks.Count > 25 && before == PetBounds && actor.Pose!.turn > .95, "live head turn and stable position");
                 Console.WriteLine($"PASS turn · {ticks.Count} frames · p95 {turn[(int)(turn.Length * .95)]:F1} ms · max {turn[^1]:F1} ms");
+                await CheckLiveCarry();
+                await CheckPanels();
+                await CheckClicks();
                 Main.Hide();
                 Quit();
             }
@@ -194,6 +202,8 @@ internal static partial class Hub
         }
         Main.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, Check);
         int code = Application.Current.Run();
-        RemoveTestData(); return code;
+        if (Environment.GetCommandLineArgs().Contains("--render")) Console.WriteLine(Root);
+        else RemoveTestData();
+        return code;
     }
 }

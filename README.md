@@ -2,11 +2,11 @@
 
 住在 macOS 和 Windows 桌面上的小零二。把她拖到屏幕边上，她会探出头。鼠标来回轻扫头顶，可以摸摸头。停在头顶片刻，她会和你打招呼。双击她就能随手写张桌面便签。
 
-**0.1.0 预览版 · macOS 构建 42 · Windows 构建 42**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
+**0.1.0 预览版 · macOS 构建 42 · Windows 构建 43**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
 
 | 平台 | 下载 | 使用说明 |
 | --- | --- | --- |
-| Windows 10（2004 及以上）、Windows 11 · x64 | **[Windows 便携版 ZIP](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-42-win-x64.zip)** | 完整解压后双击 `Darling.exe`。内含 .NET 8，无需另装运行时，预览版未签名。[Windows 使用说明](Windows/README.md) · [移植与验收日志](docs/windows-42.md) |
+| Windows 10（2004 及以上）、Windows 11 · x64 | **[Windows 便携版 ZIP](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-43-win-x64.zip)** | 完整解压后双击 `Darling.exe`。内含 .NET 8，无需另装运行时，预览版未签名。[Windows 使用说明](Windows/README.md) · [移植与验收日志](docs/windows-43.md) |
 | Apple 芯片 Mac · macOS 14 及以上 | **[macOS 版 DMG](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-42-arm64.dmg)** | 打开 DMG，将应用拖到「应用程序」。详见下方安装步骤。[Mac 修复与验证记录](docs/macos-42.md) |
 
 两端均可独立运行，无需模型账号。在 Windows 工作台按 Ctrl + J 打开暂存舱，Ctrl + Shift + N 新建桌面便签，Ctrl + Q 退出。在 02 上按 Alt 滚动调大小。两端分别保留本地数据，未启用跨设备数据同步。
@@ -14,11 +14,11 @@
 <details>
 <summary>查看 Windows 工作台与暂存舱</summary>
 
-![Windows 桌宠与动作图鉴](docs/images/windows-home.png)
+![Windows 桌宠与动作图鉴](docs/images/windows-43-home.png)
 
-![Windows 工作台里的摸头反馈](docs/images/windows-pat.png)
+![Windows 工作台里的摸头反馈](docs/images/windows-43-pat.png)
 
-![Windows 暂存舱，使用演示资料](docs/images/windows-cargo.png)
+![Windows 暂存舱，使用演示资料](docs/images/windows-43-cargo.png)
 
 </details>
 
@@ -29,9 +29,9 @@
 </tr>
 </table>
 
-## Windows 构建 42
+## Windows 构建 43
 
-按 Mac 的七个页面和弹窗重新排版。首页保留尺寸预设、滑杆、待机三段切换和 18 个动作。鼠标不按键，在桌宠或预览头顶左右轻扫，02 会顺着手势偏头、闭眼、微笑并浮出爱心。切换前台窗口时会复核置顶状态。详见 [Windows 42 实测和已知差异](docs/windows-42.md)。
+按住 02 拖动，身体会绕着抓点轻摆，停手后回摆。跑步时膝盖和脚踝分别弯曲，动作被打断时从当前姿势接上。工作浮窗、对话气泡和右键圆环都可以在开合途中折返。工作台改用 Windows 原生标题栏，默认最小化到系统托盘，双击图标恢复。详见 [Windows 43 逐项验收与已知差异](docs/windows-43.md)。
 
 ## macOS 构建 42 · 本次修复
 

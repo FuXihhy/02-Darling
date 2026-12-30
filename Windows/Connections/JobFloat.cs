@@ -1,6 +1,5 @@
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 using static Darling.Ui;
 using static Darling.JobState;
 
@@ -224,9 +223,25 @@ internal static partial class Connect
     // Only this detached snapshot travels. WS_EX_TRANSPARENT keeps the area
     // between the thought and live cards clickable throughout the transition.
     static Window? flying;
-    static DispatcherTimer? flyTimer;
-    static double progress;
-    static long lastTick;
+    static readonly PanelAnimator fold = new(.305, .265, DrawFold, FinishFold);
+    static Rect foldArea, foldStack, foldBubble;
+    static bool testingFloat;
+    static readonly FoldSurface film = new();
+    sealed class FoldSurface : FrameworkElement
+    {
+        public BitmapSource? Source;
+        public Rect Box;
+        public double Alpha;
+        public event Action? Painted;
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (Source == null) return;
+            dc.PushOpacity(Alpha);
+            dc.DrawImage(Source, Box);
+            dc.Pop();
+            Painted?.Invoke();
+        }
+    }
     static (Rect Bounds, double Opacity) FoldFrame(Rect stack, Rect bubble, double fraction)
     {
         double t = Math.Clamp(fraction, 0, 1);
@@ -240,31 +255,46 @@ internal static partial class Connect
         double alpha = Math.Min(1, u / .6);
         return (new(x, y, width, height), alpha * alpha * (3 - 2 * alpha));
     }
+    static void DrawFold(double progress)
+    {
+        var (box, opacity) = FoldFrame(foldStack, foldBubble, progress);
+        box.Offset(-foldArea.X, -foldArea.Y);
+        film.Box = box;
+        film.Alpha = opacity;
+        film.InvalidateVisual();
+    }
+    static void RetireFilm()
+    {
+        flying?.Hide();
+        film.Source = null;
+        FlushFoldPreference();
+        if (stopped) { flying?.Close(); flying = null; }
+    }
     static void EndFold()
     {
-        flyTimer?.Stop();
-        flyTimer = null;
-        flying?.Close();
-        flying = null;
+        fold.Cancel();
+        preparedFrame = null;
+        RetireFilm();
     }
-    static bool TryFold()
+    static void FinishFold(bool open)
     {
-        if (Hub.Testing || stopped || !SystemParameters.ClientAreaAnimation || !Hub.PetVisible ||
-            hidden || Hub.Presenting || !prefs.Float || cards.Length == 0 || Hub.Fullscreen()) return false;
-        if (flying != null) return true;
-        if (floatWindow is not { Content: FrameworkElement body } live ||
-            live.IsVisible != prefs.Collapsed || !double.IsFinite(live.Left + live.Top) ||
-            body.ActualHeight < 1 || body.ActualWidth < 1) return false;
-        try
+        if (open)
         {
-            var dpi = VisualTreeHelper.GetDpi(body);
-            var snapshot = new RenderTargetBitmap((int)Math.Ceiling(body.ActualWidth * dpi.DpiScaleX),
-                (int)Math.Ceiling(body.ActualHeight * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
-            snapshot.Render(body);
-            snapshot.Freeze();
-            var image = new Image { Source = snapshot, Stretch = Stretch.Fill };
-            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-            var preview = flying = new Window
+            // Reveal the native interactive cards before retiring their last
+            // painted frame. A second click can reverse during this handoff.
+            ShowFloat();
+            Application.Current.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                if (!fold.Running) RetireFilm();
+            });
+        }
+        else RetireFilm();
+    }
+    static Window FilmWindow()
+    {
+        if (flying == null)
+        {
+            flying = new Window
             {
                 Title = "02の仕事",
                 ShowInTaskbar = false,
@@ -273,42 +303,103 @@ internal static partial class Connect
                 AllowsTransparency = true,
                 Background = Brushes.Transparent,
                 ShowActivated = false,
-                Topmost = live.Topmost,
-                Content = image,
+                Topmost = true,
+                Content = film,
                 IsHitTestVisible = false
             };
-            preview.SourceInitialized += (_, _) => Hub.PassMouse(preview, true);
-            progress = prefs.Collapsed ? 1 : 0;
-            lastTick = Environment.TickCount64;
-            void Frame()
+            flying.SourceInitialized += (sender, _) => Hub.PassMouse((Window)sender!, true);
+            RenderOptions.SetBitmapScalingMode(film, BitmapScalingMode.Linear);
+        }
+        return flying;
+    }
+    static bool preparingCards;
+    static BitmapSource? preparedFrame;
+    static long preparedAt;
+    static BitmapSource CaptureCards(FrameworkElement body)
+    {
+        body.UpdateLayout();
+        double scale = Hub.DisplayScale(positioned ? CardArea() : Hub.PetBounds);
+        var dpi = new DpiScale(scale, scale);
+        var snapshot = new RenderTargetBitmap((int)Math.Ceiling(body.ActualWidth * dpi.DpiScaleX),
+            (int)Math.Ceiling(body.ActualHeight * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        snapshot.Render(body);
+        snapshot.Freeze();
+        return snapshot;
+    }
+    static bool SameCards() => CanName == displayedNames && displayedBadge == Badge && displayed.SequenceEqual(cards.Take(CardLimit()));
+    // The first click must not pay for font discovery, layout and creation of
+    // two layered windows. Prepare them once at idle when the bubble appears.
+    static void WarmFold()
+    {
+        if (preparingCards || floatWindow?.Content != null || !SystemParameters.ClientAreaAnimation) return;
+        preparingCards = true;
+        Application.Current.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, () =>
+        {
+            try
             {
-                var stack = new Rect(live.Left, live.Top, body.ActualWidth, body.ActualHeight);
-                var (box, opacity) = FoldFrame(stack, ThoughtBounds(), progress);
-                preview.Width = box.Width;
-                preview.Height = box.Height;
-                preview.Left = box.Left;
-                preview.Top = box.Top;
-                image.Opacity = opacity;
+                if (!prefs.Collapsed || fold.Running || hidden || stopped || Hub.Presenting || !Hub.PetVisible ||
+                    !prefs.Float || cards.Length == 0 || !SystemParameters.ClientAreaAnimation) return;
+                ShowFloat(true);
+                if (floatWindow is { Content: FrameworkElement content })
+                {
+                    new System.Windows.Interop.WindowInteropHelper(FilmWindow()).EnsureHandle();
+                    preparedFrame = CaptureCards(content);
+                    preparedAt = Environment.TickCount64;
+                }
             }
-            Frame();
+            catch (Exception e) when (e is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
+            {
+                EndFold();
+            }
+            finally
+            {
+                preparingCards = false;
+            }
+        });
+    }
+    static bool TryFold()
+    {
+        if (Hub.Testing && !testingFloat || stopped || !SystemParameters.ClientAreaAnimation || !Hub.PetVisible ||
+            hidden || Hub.Presenting || !prefs.Float || cards.Length == 0 || Hub.Fullscreen()) return false;
+        if (fold.Running)
+        {
+            fold.Start(!prefs.Collapsed, fold.Position);
+            return true;
+        }
+        try
+        {
+            // A saved collapsed preference may have no live card window yet.
+            // Lay out its content without showing a native window, including
+            // after the pet moved or new jobs arrived while collapsed.
+            // A fresh idle capture may be used exactly once. Clocks change
+            // every second, and any row or privacy change invalidates the capture.
+            var cached = !prefs.Collapsed && preparedFrame != null && Environment.TickCount64 - preparedAt < 950 &&
+                SameCards() && floatWindow?.Content != null ? preparedFrame : null;
+            preparedFrame = null;
+            if (!prefs.Collapsed)
+            {
+                if (cached != null) FollowPet();
+                else ShowFloat(true);
+            }
+            if (floatWindow is not { Content: FrameworkElement body } live || prefs.Collapsed && !live.IsVisible ||
+                !double.IsFinite(live.Left + live.Top) || body.ActualHeight < 1 || body.ActualWidth < 1) return false;
+            var snapshot = cached ?? CaptureCards(body);
+            foldStack = new Rect(live.Left, live.Top, body.ActualWidth, body.ActualHeight);
+            foldBubble = ThoughtBounds();
+            foldArea = Rect.Union(foldStack, foldBubble);
+            foldArea.Inflate(2, 12);
+            var preview = FilmWindow();
+            // A single fixed-size native surface for the whole curve. Never
+            // resize or reposition a layered HWND for each animation sample.
+            preview.Left = foldArea.Left; preview.Top = foldArea.Top;
+            preview.Width = foldArea.Width; preview.Height = foldArea.Height;
+            film.Source = snapshot;
+            double start = prefs.Collapsed ? 1 : 0;
+            DrawFold(start);
             preview.Show();
             Hub.FollowDesktop(preview);
             live.Hide();
-            var timer = flyTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-            timer.Tick += (_, _) =>
-            {
-                if (preview != flying) return;
-                long now = Environment.TickCount64;
-                progress = Math.Clamp(progress + (now - lastTick) / (prefs.Collapsed ? -265d : 305d), 0, 1);
-                lastTick = now;
-                if (!Hub.PetVisible || !SystemParameters.ClientAreaAnimation || (prefs.Collapsed ? progress <= 0 : progress >= 1))
-                {
-                    EndFold();
-                    ShowFloat();
-                }
-                else Frame();
-            };
-            timer.Start();
+            fold.Start(!prefs.Collapsed, start);
             return true;
         }
         catch (Exception e) when (e is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
@@ -317,12 +408,24 @@ internal static partial class Connect
             return false;
         }
     }
-    static void ShowFloat()
+    static void ShowFloat(bool preparing = false)
     {
-        bool unavailable = Hub.Testing || stopped || hidden || Hub.Presenting || !prefs.Float || cards.Length == 0 || Hub.Fullscreen();
+        bool unavailable = Hub.Testing && !testingFloat || stopped || hidden || Hub.Presenting || !prefs.Float || cards.Length == 0 || Hub.Fullscreen();
         if (unavailable || CanName != displayedNames || !Hub.PetVisible) EndFold();
-        if (flying != null) return;
-        if (unavailable || prefs.Collapsed)
+        if (preparedFrame != null && (unavailable || !prefs.Collapsed || Environment.TickCount64 - preparedAt >= 950 || !SameCards()))
+            preparedFrame = null;
+        if (fold.Running)
+        {
+            // Timestamps from the live index change throughout a turn. Even
+            // the order can change. Keep one continuous moving surface until
+            // handoff, where ShowFloat reads the newest ordering and status.
+            // Never keep a removed or renamed row, or a previous turn, on it.
+            if (displayed.All(row => cards.Any(latest => latest.Id == row.Id &&
+                latest.Turn == row.Turn && latest.Project == row.Project &&
+                latest.Title == row.Title && latest.IncompleteName == row.IncompleteName))) return;
+            EndFold();
+        }
+        if (unavailable || prefs.Collapsed && !preparing)
         {
             floatWindow?.Hide();
             if (cards.Length == 0 || CanName != displayedNames || displayed.Any(j => !sources[j.Agy ? 1 : 0].Enabled))
@@ -331,6 +434,7 @@ internal static partial class Connect
                 floatClocks.Clear();
                 if (floatWindow != null) floatWindow.Content = null;
             }
+            if (!unavailable && Hub.PetVisible) WarmFold();
             return;
         }
         if (floatWindow == null)
@@ -354,8 +458,7 @@ internal static partial class Connect
             };
             window.Closed += (_, _) => floatWindow = null;
         }
-        var area = Hub.WorkArea(Hub.PetBounds);
-        int limit = Math.Clamp((int)((area.Height - 52) / 112), 1, 4);
+        int limit = CardLimit();
         var latest = cards.Take(limit).ToArray();
         // The independently draggable work panel floats even when the pet
         // and its thought bubble are set to the normal window level.
@@ -372,19 +475,44 @@ internal static partial class Connect
         else foreach (var draw in floatClocks) draw();
         if (!floatWindow.IsVisible)
         {
+            if (preparing)
+            {
+                var card = (FrameworkElement)floatWindow.Content;
+                var area = CardArea();
+                double width = Math.Min(area.Width, floatWindow.Width);
+                card.Measure(new Size(width, area.Height));
+                card.Arrange(new Rect(0, 0, width, Math.Min(area.Height, card.DesiredSize.Height)));
+                card.UpdateLayout();
+                FollowPet();
+                return;
+            }
             FollowPet();
             floatWindow.Show();
+            floatWindow.UpdateLayout();
         }
         FollowPet();
     }
+    // Hidden and visible cards must agree on the monitor. When a user moved
+    // the window independently, it can be on a different screen from the pet.
+    static double CardHeight(Window w) => !w.IsVisible && w.Content is FrameworkElement { ActualHeight: > 0 } content
+        ? content.ActualHeight : w.ActualHeight;
+    static Rect CardArea() => positioned && floatWindow is Window w && double.IsFinite(w.Left + w.Top)
+        ? Hub.WorkArea(new Rect(w.Left, w.Top, w.Width, CardHeight(w))) : Hub.WorkArea(Hub.PetBounds);
+    static int CardLimit() => Math.Clamp((int)((CardArea().Height - 52) / 112), 1, 4);
     public static void FollowPet()
     {
-        if (floatWindow is not Window window || hidden || prefs.Collapsed) return;
+        if (floatWindow is not Window window || hidden) return;
+        if (fold.Running && foldBubble != ThoughtBounds())
+        {
+            EndFold();
+            ShowFloat();
+            return;
+        }
+        if (prefs.Collapsed && !preparingCards) return;
         Rect pet = Hub.PetBounds;
-        Rect area = Hub.WorkArea(pet);
-        if (positioned && window.IsVisible && double.IsFinite(window.Left + window.Top))
-            area = Hub.WorkArea(new Rect(window.Left, window.Top, window.Width, window.ActualHeight));
-        window.MaxHeight = area.Height;
+        Rect area = CardArea();
+        window.MaxHeight = area.Height; window.MaxWidth = area.Width;
+        var height = CardHeight(window);
         double left = pet.Left - area.Left, right = area.Right - pet.Right;
         double x = positioned ? window.Left : right >= window.Width + 8 || right > left ? pet.Right + 8 : pet.Left - window.Width - 8;
         double y = positioned ? window.Top : pet.Top;
@@ -395,13 +523,13 @@ internal static partial class Connect
         }
         else if (!positioned && Math.Max(left, right) < window.Width + 8)
         {
-            if (pet.Top - area.Top >= window.ActualHeight + 8) y = pet.Top - window.ActualHeight - 8;
-            else if (area.Bottom - pet.Bottom >= window.ActualHeight + 8) y = pet.Bottom + 8;
+            if (pet.Top - area.Top >= height + 8) y = pet.Top - height - 8;
+            else if (area.Bottom - pet.Bottom >= height + 8) y = pet.Bottom + 8;
         }
         if (!positioned && Hub.PetVisible)
         {
             var dot = ThoughtLayout(false).Box;
-            var box = new Rect(x, Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - window.ActualHeight)), window.Width, window.ActualHeight);
+            var box = new Rect(x, Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - height)), window.Width, height);
             if (dot.IntersectsWith(box))
             {
                 if (box.Bottom <= pet.Top) y = dot.Top - box.Height - 4;
@@ -411,7 +539,7 @@ internal static partial class Connect
             }
         }
         window.Left = Math.Clamp(x, area.Left, Math.Max(area.Left, area.Right - window.Width));
-        window.Top = Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - window.ActualHeight));
+        window.Top = Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - height));
         if (window.IsVisible) Hub.FollowDesktop(window, false);
     }
 }

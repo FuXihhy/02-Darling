@@ -1,5 +1,4 @@
 using System.Windows.Input;
-using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using static Darling.Ui;
 using static System.Math;
@@ -15,8 +14,9 @@ internal readonly record struct OrbitArc(Point Origin, double Radius, double Axi
         double angle = Axis + (1 - index) * Step;
         return Origin + new Vector(Radius * Cos(angle), -Radius * Sin(angle));
     }
-    public static OrbitArc Fit(Rect pet, string edge, Rect area, double scale, Rect avoid)
+    public static OrbitArc Fit(Rect pet, string edge, Rect area, double scale, params Rect[] avoid)
     {
+        var blockers = avoid.Where(r => !r.IsEmpty && area.IntersectsWith(r)).ToArray();
         const double rad = PI / 180;
         var head = new Point(pet.Left + pet.Width * .5, pet.Top + pet.Height * (edge == "" ? 1d / 3 : .5));
         double direction = edge switch { "left" => 0, "right" => 180, "top" => -90, _ => 90 };
@@ -56,7 +56,12 @@ internal readonly record struct OrbitArc(Point Origin, double Radius, double Axi
                     double score = Abs(turn) * .8 + Abs(r - ideal) + Abs(preferred - degrees) * 1.6 + 2.5 * drift.Length;
                     if (score >= low) continue;
                     arc = arc with { Origin = pivot + drift };
-                    for (int i = 0; i < 3; i++) score += 110 * Cost(arc.At(i), face) + 8 * Cost(arc.At(i), body) + 28 * Cost(arc.At(i), avoid);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        var p = arc.At(i);
+                        score += 110 * Cost(p, face) + 8 * Cost(p, body);
+                        foreach (var rect in blockers) score += 28 * Cost(p, rect);
+                    }
                     if (score == 0) return arc;
                     if (score < low) { low = score; result = arc; }
                 }
@@ -65,8 +70,39 @@ internal readonly record struct OrbitArc(Point Origin, double Radius, double Axi
     }
 }
 
+internal static partial class Planner
+{
+    internal static IEnumerable<Window> OrbitWindows()
+    {
+        foreach (var pin in pins.Values) if (pin.IsVisible) yield return pin;
+        if (reminder?.IsVisible == true) yield return reminder;
+    }
+}
+
+internal static partial class Connect
+{
+    internal static IEnumerable<Rect> OrbitFrames()
+    {
+        if (floatWindow is { IsVisible: true } w) yield return new Rect(w.Left, w.Top, w.ActualWidth, w.ActualHeight);
+        // Cover only the travelling card, not its full transparent path.
+        if (flying is { IsVisible: true } f && film.Source != null)
+        {
+            var rect = film.Box;
+            rect.Offset(f.Left, f.Top);
+            yield return rect;
+        }
+    }
+}
+
 internal static partial class Hub
 {
+    internal static Rect[] OrbitObstacles()
+    {
+        var frames = Connect.OrbitFrames().ToList();
+        foreach (var w in Planner.OrbitWindows()) frames.Add(new(w.Left, w.Top, w.ActualWidth, w.ActualHeight));
+        if (badge is { IsVisible: true } dot) frames.Add(new(dot.Left, dot.Top, dot.ActualWidth, dot.ActualHeight));
+        return frames.Where(r => double.IsFinite(r.X + r.Y) && r.Width > 0 && r.Height > 0).ToArray();
+    }
     static void Locate(Canvas c, FrameworkElement el, Point center, double d)
     {
         el.Width = el.Height = d;
@@ -129,15 +165,126 @@ internal static partial class Hub
         Canvas.SetLeft(portrait, 125); Canvas.SetTop(portrait, y - 43); c.Children.Add(portrait);
         return new Border { CornerRadius = new CornerRadius(12), Child = c, Background = new LinearGradientBrush(Tone("#CCD4F0", "#292A42").Color, Tone("#FFE6D9", "#523947").Color, 90) };
     }
+    static Window? orbitPanel;
+    static OrbitArc orbitLayout;
+    static OrbitInput? orbitInput;
+    sealed class OrbitInput(Action<int> highlight, Action<int> select)
+    {
+        public int Hot { get; private set; } = -1;
+        int pressed = -1;
+        bool dragged, overHide;
+        public void Reset()
+        {
+            pressed = -1;
+            dragged = overHide = false;
+            Hover(-1);
+        }
+        void Hover(int index)
+        {
+            if (Hot == index) return;
+            Hot = index;
+            highlight(index);
+        }
+        public void Move(int index, bool right, double distance)
+        {
+            if (right)
+            {
+                if (!dragged && distance <= 6) return;
+                dragged = true;
+                overHide = index == 2;
+            }
+            Hover(index);
+        }
+        public void ReleaseRight(int index, double distance)
+        {
+            if (!dragged && distance <= 6) return;
+            // A distant up event alone must never hide the companion.
+            select(index == 2 && !overHide ? -1 : index);
+        }
+        public void Press(int index)
+        {
+            pressed = index;
+            if (index < 0) select(-1);
+            else Hover(index);
+        }
+        public void ReleaseLeft(int index)
+        {
+            if (pressed >= 0) select(pressed == index ? index : -1);
+        }
+        public bool KeyDown(Key key, bool shift)
+        {
+            switch (key)
+            {
+                case Key.Escape: select(-1); return true;
+                case Key.Enter: case Key.Space: select(Hot < 0 ? 1 : Hot); return true;
+                case Key.Tab:
+                case Key.Left:
+                case Key.Up:
+                case Key.Right:
+                case Key.Down:
+                    bool back = key is Key.Left or Key.Up || shift;
+                    Hover(back ? (Hot < 0 ? 2 : (Hot + 2) % 3) : (Hot + 1) % 3);
+                    return true;
+                default: return false;
+            }
+        }
+    }
+    static Point orbitPointer;
+    static readonly PanelAnimator orbitFade = new(.15, .13, t =>
+    {
+        if (orbitPanel?.Content is Canvas area)
+        {
+            double fade = Motion.Smooth(t);
+            area.Opacity = fade;
+            if (area.RenderTransform is ScaleTransform zoom) zoom.ScaleX = zoom.ScaleY = .91 + .09 * fade;
+        }
+    }, show =>
+    {
+        if (!show) { var old = orbitPanel; orbitPanel = null; orbitInput = null; old?.Close(); }
+    });
+    static void ForceCloseOrbit()
+    {
+        var w = orbitPanel;
+        orbit = orbitPanel = null; orbitInput = null;
+        orbitFade.Cancel();
+        w?.ReleaseMouseCapture();
+        w?.Close();
+    }
+    static void CloseOrbit()
+    {
+        if (!visible || Presenting || quitting) { ForceCloseOrbit(); return; }
+        var w = orbit;
+        orbit = null;
+        if (w == null) return;
+        w.ReleaseMouseCapture();
+        PassMouse(w, true);
+        orbitFade.Start(false, 1);
+    }
     static void OpenOrbit()
     {
-        CloseOrbit(); InterruptPointer(); bubble?.Hide();
-        var pointer = PhysicalPointer(); var work = WorkArea(PetBounds);
-        var arc = OrbitArc.Fit(PetBounds, O.Edge, work, O.Orbit, badge?.IsVisible == true ? Connect.ThoughtBounds() : Rect.Empty);
+        if (orbit != null || !PetVisible || pass || Presenting || quitting) return;
+        InterruptPointer(); DismissSpeech();
+        orbitPointer = PhysicalPointer();
+        var work = WorkArea(PetBounds);
+        var arc = OrbitArc.Fit(PetBounds, O.Edge, work, O.Orbit, OrbitObstacles());
+        if (orbitPanel is { } returning && orbitFade.Running && orbitLayout == arc)
+        {
+            orbit = returning;
+            orbitInput!.Reset();
+            PassMouse(returning, false);
+            if (!panelProbe) { returning.Activate(); returning.Focus(); returning.CaptureMouse(); }
+            orbitFade.Start(true, 0);
+            return;
+        }
+        if (orbitPanel != null) ForceCloseOrbit();
+        orbitLayout = arc;
         double half = arc.Radius + arc.Button + 13;
         var panel = arc with { Origin = new Point(half, half) };
         var area = OrbitLayer(panel, -1, 2 * half);
-        var win = Overlay(area, true); orbit = win; win.Topmost = true;
+        area.RenderTransform = new ScaleTransform(.91, .91, half, half); area.Opacity = 0;
+        var win = Overlay(area, !panelProbe); orbit = orbitPanel = win; win.Topmost = true;
+        win.Focusable = true;
+        if (Testing && Main.Opacity == 0) win.Opacity = 0;
         win.Left = arc.Origin.X - half; win.Top = arc.Origin.Y - half;
         var choices = new Action[] { Interact, () => Go("我的 02"), () => Visible(false) };
         int At(Point p)
@@ -145,44 +292,52 @@ internal static partial class Hub
             for (int i = 0; i < 3; i++) if ((p - panel.At(i)).Length <= arc.Hit) return i;
             return -1;
         }
-        int hot = -1;
-        void Select(Point p) { int i = At(p); CloseOrbit(); if (i >= 0) choices[i](); }
+        // Build highlights once. Crossing a disk only changes visibility.
+        var lights = new FrameworkElement[3];
+        for (int j = 0; j < lights.Length; j++)
+        {
+            var light = lights[j] = Disk(j, arc, true);
+            light.Visibility = Visibility.Hidden;
+            Locate(area, light, panel.At(j), arc.Button * 2);
+        }
+        void Highlight(int hot)
+        {
+            area.Cursor = hot >= 0 ? Cursors.Hand : Cursors.Arrow;
+            for (int j = 0; j < lights.Length; j++) lights[j].Visibility = hot == j ? Visibility.Visible : Visibility.Hidden;
+        }
+        void Select(int i)
+        {
+            if (orbit != win) return;
+            CloseOrbit();
+            if (i >= 0) choices[i]();
+        }
+        var input = orbitInput = new OrbitInput(Highlight, Select);
+        double Distance() => (PhysicalPointer() - orbitPointer).Length / VisualTreeHelper.GetDpi(win).DpiScaleX;
         win.PreviewMouseMove += (_, e) =>
         {
-            int i = At(e.GetPosition(win)); if (i == hot) return;
-            hot = i;
-            area.Cursor = hot >= 0 ? Cursors.Hand : Cursors.Arrow;
-            area.Children.RemoveRange(area.Children.Count - 3, 3);
-            for (int j = 0; j < 3; j++) Locate(area, Disk(j, arc, hot == j), panel.At(j), arc.Button * 2);
+            if (orbit == win) input.Move(At(e.GetPosition(area)), e.RightButton == MouseButtonState.Pressed, Distance());
         };
-        win.PreviewMouseDown += (_, e) => { e.Handled = true; if (e.ChangedButton == MouseButton.Left) Select(e.GetPosition(win)); else CloseOrbit(); };
-        win.PreviewMouseRightButtonUp += (_, e) => { e.Handled = true; if ((PhysicalPointer() - pointer).Length > 10) Select(e.GetPosition(win)); };
-        win.KeyDown += (_, e) => { if (e.Key == Key.Escape) CloseOrbit(); };
-        win.Deactivated += (_, _) => { if (orbit == win) CloseOrbit(); };
-        win.Closed += (_, _) => { if (orbit == win) orbit = null; };
-        win.Show(); win.Activate(); win.CaptureMouse();
-        if (SystemParameters.ClientAreaAnimation) area.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(.15)));
-    }
-    static FrameworkElement Speech(string message, bool link)
-    {
-        var lines = message.Split('\n', 2);
-        var body = Col(Text(lines[0], 14, Tone("#542C38", "#FFEDF3"), true)); body.MaxWidth = 253;
-        if (lines.Length > 1) body.Children.Add(Text(lines[1], 12, Muted));
-        var dot = new Border { Background = Pale, Width = 25, Height = 25, CornerRadius = new CornerRadius(13), Child = Icon("heart.fill", 14, Red), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-        var contents = Row(dot, body);
-        if (link) { var arrow = Icon("chevron.right", 12, Red); arrow.Margin = new Thickness(8, 0, 0, 0); contents.Children.Add(arrow); }
-        var ivory = Tone("#FFFCF9", "#312831"); var line = Tone("#F1A4A6", "#A75D72");
-        var card = new Border
+        win.PreviewMouseDown += (_, e) =>
         {
-            Background = ivory,
-            BorderBrush = line,
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 8, 13, 8),
-            CornerRadius = new CornerRadius(15),
-            Child = contents
+            if (orbit != win) return;
+            e.Handled = true;
+            if (e.ChangedButton == MouseButton.Left) input.Press(At(e.GetPosition(area)));
+            else CloseOrbit();
         };
-        var tail = new System.Windows.Shapes.Path { Data = Geometry.Parse("M0,0 Q3,0 6,6 Q8,9 10,6 Q13,0 16,0"), Stroke = line, Fill = ivory, StrokeThickness = 1, Margin = new Thickness(0, -1.5, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
-        var box = Col(card, tail); box.Margin = new Thickness(5); box.Effect = Shadow(4, 1.7, .16);
-        return box;
+        win.PreviewMouseLeftButtonUp += (_, e) => { e.Handled = true; if (orbit == win) input.ReleaseLeft(At(e.GetPosition(area))); };
+        win.PreviewMouseRightButtonUp += (_, e) => { e.Handled = true; if (orbit == win) input.ReleaseRight(At(e.GetPosition(area)), Distance()); };
+        win.PreviewKeyDown += (_, e) =>
+        {
+            if (orbit == win) e.Handled = input.KeyDown(e.Key, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
+        };
+        win.Deactivated += (_, _) => { if (orbit == win) CloseOrbit(); };
+        win.Closed += (_, _) =>
+        {
+            if (orbit == win) orbit = null;
+            if (orbitPanel == win) { orbitPanel = null; orbitInput = null; orbitFade.Cancel(); }
+        };
+        win.Show();
+        if (!panelProbe) { win.Activate(); win.Focus(); win.CaptureMouse(); }
+        if (orbit == win) orbitFade.Start(true, 0);
     }
 }

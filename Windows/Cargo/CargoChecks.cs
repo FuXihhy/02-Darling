@@ -94,11 +94,18 @@ internal static partial class Cargo
         Require(outbound.GetData(DataFormats.FileDrop) is string[] batch && batch.Length == 2 &&
             (string)outbound.GetData(IdFormat) == $"{picture.Id},{note.Id}", "drag payload");
         Require(Outgoing(local, [note]).GetText() == note.Text, "outbound text");
+        var urlBytes = Outgoing(local, [link]).GetData("UniformResourceLocatorW", false);
+        Require(System.Text.Encoding.Unicode.GetString(Bytes(urlBytes)!).TrimEnd('\0') == link.Text, "outbound web URL");
         Reject(() => local.Collect(new Input(File: root)), "recursive import");
         Reject(() => local.Edit(link, "file:///C:/bad"), "unsafe URL");
         Reject(() => local.Rename([note.Id], "..\\bad"), "directory traversal");
         Reject(() => local.Rename([note.Id], "NUL.txt"), "Windows device name");
-        local.Edit(note, "请核对第 3 张图的坐标轴。");
+        var stale = note;
+        local.Update([note.Id], i => i with { Group = "临时组", Pinned = true });
+        local.Edit(stale, "请核对第 3 张图的坐标轴。");
+        Require(local.Entries.Single(i => i.Id == note.Id) is { Group: "临时组", Pinned: true }, "edit preserves newer pin and group");
+        Reject(() => local.Edit(stale, "旧编辑器覆盖"), "stale text editor");
+        local.Update([note.Id], i => i with { Group = "", Pinned = false });
         note = local.Entries.Single(i => i.Id == note.Id);
         Require(File.ReadAllText(local.Local(note)) == note.Text, "atomic edit");
         var (duplicates, skipped) = local.FindDuplicates(local.Entries);
@@ -159,8 +166,18 @@ internal static partial class Cargo
         Require(!preview.Blocked && preview.Prompt("总结").Contains("RESEARCH PLAN") && preview.Prompt("总结").Contains(link.Text!), "Codex preview");
         Require(Brief.Read(local, [folder], default).Blocked && Sensitive(@"C:\Users\Sample\test.md")
             && Sensitive("access_token=example") && !Sensitive(link.Text!), "Codex private data guard");
+        var scan = local.Collect(new Input(File: Output(ExportKind.Pdf, picture)));
+        Require(Brief.Read(local, [scan], default).Blocked, "image-only PDF cannot be sent as empty text");
+        var immutable = local.Collect(new Input(Text: "确认的文字"));
+        var snapshot = Brief.Read(local, [immutable], default);
+        File.WriteAllText(local.Local(immutable), "预览后改变的副本");
+        Require(snapshot.Prompt("复核").Contains("确认的文字") && !snapshot.Prompt("复核").Contains("预览后改变"), "immutable preview");
         var lines = TaskLines("1. 3.14 复核\n- [ ] 校对\n☐ 整理图片\n2026.12.30 例会", true);
         Require(TaskLines(string.Join("\n", lines), false).SequenceEqual(["3.14 复核", "校对", "整理图片", "2026.12.30 例会"]), "decimal retention");
+        var imports = TaskLines("1. 3.14 复核\r\n2026.12.30 例会\n2.0.1 发布\u20283、检查\n4)测试\n5. 6. 保留", true);
+        Require(TaskLines(string.Join("\n", imports) + "\n   \n  7. 手动输入  \n- 手动标题", false).SequenceEqual(
+            ["3.14 复核", "2026.12.30 例会", "2.0.1 发布", "检查", "测试", "6. 保留", "7. 手动输入", "- 手动标题"]),
+            "M01 single stripping pass and user-edited line prefixes");
         var saved = local.Entries.ToList();
         var now = DateTime.UtcNow;
         Require(local.Remove([link.Id, note.Id, pdf.Id], [pdf.Id], now) == 2, "protected references");
@@ -198,6 +215,13 @@ internal static partial class Cargo
             var note = Data.Entries.First(i => i.Kind == Kind.Text);
             var t = new Transfer([note], "检查预览", null);
             Require(PreviewIds.Contains(note.Id), "foreground preview protected");
+            bool mutated = false;
+            Change(() => mutated = true, mutating: [note.Id]);
+            Require(!mutated && Data.Remove([note.Id], Protected(), DateTime.UtcNow) == 0, "preview blocks changes and removal");
+            t.prompt.Text = "修改过的任务";
+            t.Window.Close();
+            t = new Transfer([note], "原始标题", null);
+            Require(t.prompt.Text == "修改过的任务", "task preview draft survives close");
             t.background = true;
             t.ReleasePreview();
             Require(!PreviewIds.Contains(note.Id) && t.items.Count == 0, "finished preview released");
@@ -227,6 +251,22 @@ internal static partial class Cargo
             b.UpdateLayout();
             b.Fit();
             Require(b.columns == 4 && b.tiles.ItemHeight == 99, "compact four-column grid");
+            b.UpdateLayout();
+            b.Pick(4, ModifierKeys.None);
+            b.StartMarquee(ModifierKeys.Shift);
+            Rect span = b.Box(0);
+            span.Union(b.Box(1));
+            b.Sweep(span);
+            Require(b.Ids.SequenceEqual(new[] { 0, 1, 4 }.Select(i => b.rows[i].Id)) && b.marker.Visibility == Visibility.Visible,
+                "add a two-card marquee to the previous selection");
+            b.Sweep(b.Box(1));
+            Require(b.selected.SetEquals([b.rows[1].Id, b.rows[4].Id]), "marquee contraction retains only base and current rectangle");
+            b.EndPress();
+            b.Pick(0, ModifierKeys.None);
+            b.Pick(3, ModifierKeys.Control);
+            b.Pick(5, ModifierKeys.Control | ModifierKeys.Shift);
+            Require(b.Ids.SequenceEqual(new[] { 0, 3, 4, 5 }.Select(i => b.rows[i].Id)), "Ctrl+Shift adds range without clearing other items");
+            Console.WriteLine("PASS Cargo · marquee expansion and contraction / Ctrl+Shift / stale editor / image-only PDF / Unicode lists");
             b.ShowDropState(true);
             Require(b.dropTarget.Visibility == Visibility.Visible, "external drop overlay");
             b.ShowDropState(false);
@@ -239,6 +279,15 @@ internal static partial class Cargo
             var full = new Board(false, b.Ids);
             full.Refresh();
             Require(full.Ids.SequenceEqual(b.Ids), "spotlight");
+            full.search.Text = "实验误差";
+            Require(full.rows.Count == 1 && full.rows[0].Text!.Contains("参考文献") && full.clearSearch.Visibility == Visibility.Visible,
+                "search by body");
+            full.clearSearch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(full.rows.Count == Data.Entries.Count && full.search.Text == "", "clear search");
+            full.search.Text = "研究计划.pdf";
+            Require(full.rows.Single().Name == "研究计划.pdf", "search by file name");
+            full.search.Clear();
+            full.Pick(3, ModifierKeys.None);
             full.filter = 1;
             full.Refresh();
             Require(full.rows.Count == 1 && full.selected.Count == 0, "hide filtered items from actions");

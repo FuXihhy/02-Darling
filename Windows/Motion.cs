@@ -46,6 +46,9 @@ internal sealed class Motion
         }
     }
     public double hipsX, hipsY, roll, ribOffset, headTilt, hair, puff, frown, leftArm, leftElbow, rightArm, rightElbow, wrist, spin, heading, turn, bed;
+    public CarryPose Carry;
+    public List<Ornament>? Fading;
+    public double otherLid, palm;
     public double lids, lip, sleepy, yawn, grumpy, freeWrist, fond, restingLids, cheeks, cover, music;
     public Foot left, right;
     public Point look;
@@ -66,7 +69,13 @@ internal sealed class Motion
         double lift = shoulder - Atan2(109, 71), bend = forearm - Atan2(-54, 86);
         rightArm = lift * weight; rightElbow += (bend - lift - rightElbow) * weight; wrist += (angle - bend - wrist) * weight;
     }
-    public Point Candy() => Rotate(Rotate(Rotate(new Point(741, 581), 761, 712, wrist), 675, 766, rightElbow), 604, 657, rightArm);
+    public double ReachLoss => heading is < 0 and > -1 ? .41 * Pow(Sin(PI * heading), 2) : 0;
+    public double ShoulderShift => 18 * Min(0, heading) + 26 * Max(0, heading);
+    public Point Candy()
+    {
+        var candy = Rotate(new Point(741, 581), 761, 712, wrist) + new Vector(-86, 54) * ReachLoss;
+        return Rotate(Rotate(candy, 675, 766, rightElbow), 604, 657, rightArm) + new Vector(ShoulderShift, 0);
+    }
     public static Point Butterfly(double t, Point candy) => AccessoryArt.ButterflyCenter(t, candy);
     // Blend joints at action boundaries, never two full portraits. An
     // interrupted candy spin follows the shorter arc during the handoff.
@@ -103,11 +112,13 @@ internal sealed class Motion
         turn = Mix(turn, old.turn);
         bed = Mix(bed, old.bed);
         lids = Mix(lids, old.lids);
+        otherLid = Mix(otherLid, old.otherLid);
         lip = Mix(lip, old.lip);
         sleepy = Mix(sleepy, old.sleepy);
         yawn = Mix(yawn, old.yawn);
         grumpy = Mix(grumpy, old.grumpy);
         freeWrist = Mix(freeWrist, old.freeWrist);
+        palm = Mix(palm, old.palm);
         fond = Mix(fond, old.fond);
         restingLids = Mix(restingLids, old.restingLids);
         cheeks = Mix(cheeks, old.cheeks);
@@ -500,5 +511,6 @@ internal sealed class Motion
                     break;
                 }
         }
+        otherLid = action == "wink" ? 0 : lids;
     }
 }

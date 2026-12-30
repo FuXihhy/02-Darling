@@ -22,15 +22,43 @@ internal static partial class Planner
         ChooseDay(date);
         Hub.Go("日历");
     }
-    private static void ChangePage(int delta)
+    private static DateTime Destination(int delta)
     {
         var next = mode == 0 ? activeDate.AddMonths(delta) : activeDate.AddDays(delta * (mode == 1 ? 7 : 1));
-        if (next.Year is < 2 or > 9998) return;
-        if (mode == 0)
-            activeDate = next.AddDays(Math.Min(preferredDay, DateTime.DaysInMonth(next.Year, next.Month)) - next.Day);
+        if (next.Year is < 2 or > 9998) return activeDate;
+        return mode == 0 ? next.AddDays(Math.Min(preferredDay, DateTime.DaysInMonth(next.Year, next.Month)) - next.Day) : next;
+    }
+    private static void ChangePage(int delta)
+    {
+        var next = Destination(delta);
+        if (mode == 0) activeDate = next;
         else ChooseDay(next);
     }
+    private sealed class CalendarDrag(Point origin)
+    {
+        public bool? Vertical { get; private set; }
+        public double Distance { get; private set; }
+        public int Direction => -Math.Sign(Distance);
+        public int Commit => Math.Abs(Distance) >= 42 ? Direction : 0;
+        public bool Move(Point point)
+        {
+            var delta = point - origin;
+            double x = Math.Abs(delta.X), y = Math.Abs(delta.Y);
+            if (!Vertical.HasValue)
+            {
+                if (Math.Max(x, y) < 10 || Math.Max(x, y) <= 1.15 * Math.Min(x, y)) return false;
+                Vertical = y > x;
+            }
+            Distance = Vertical.Value ? delta.Y : delta.X;
+            return true;
+        }
+    }
     private static DateTime Monday(DateTime day) => day.Date.AddDays(-(((int)day.DayOfWeek + 6) % 7));
+    private static double MonthProgress(double distance)
+    {
+        double raw = Math.Abs(distance) / 310;
+        return raw < .8 ? raw : 1 - .2 / (1 + (raw - .8) * 5);
+    }
     private static void Drag(FrameworkElement handle, string format, Guid id)
     {
         Point? start = null;
@@ -167,12 +195,17 @@ internal static partial class Planner
         ChooseDay(day);
         Save();
         DrawReminders();
+        RefreshLinkedNote(e);
         refreshCalendar?.Invoke();
         refreshTasks?.Invoke();
     }
     public static FrameworkElement Calendar()
     {
-        var host = new Border { ClipToBounds = true };
+        var host = new Grid { ClipToBounds = true, Background = Brushes.Transparent };
+        CalendarDrag? pan = null;
+        MonthFlow? slide = null;
+        int previewDirection = 0;
+        DateTime? lastPick = null;
         var agenda = new Border();
         var month = new Border { MinWidth = 126 };
         var range = Caption("", 12, Secondary);
@@ -185,28 +218,52 @@ internal static partial class Planner
             if (day.Year is < 2 or > 9998) return;
             Edit(new Entry { Start = DefaultTime(day, DateTime.Now), Task = task });
         }
-        void PageBy(int delta)
+        void PageBy(int delta, bool vertical = false, double progress = 0)
         {
+            lastPick = null;
+            var from = activeDate;
             ChangePage(delta);
+            if (from == activeDate) return;
             Refresh();
             if (SystemParameters.ClientAreaAnimation && host.IsLoaded)
             {
+                agenda.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(.2, 1, TimeSpan.FromSeconds(.19)));
+                if (mode == 2 && Monday(from) == Monday(activeDate)) return;
+                if (mode == 0 && vertical)
+                {
+                    var motion = new MonthFlow(from, activeDate, Cell);
+                    var layer = WrapDates(motion);
+                    layer.IsHitTestVisible = false;
+                    host.Children[0].Opacity = 0;
+                    host.Children.Add(layer);
+                    var glide = new System.Windows.Media.Animation.DoubleAnimation(progress, 1, TimeSpan.FromSeconds(.12 + .16 * (1 - progress)))
+                    {
+                        EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+                    };
+                    glide.Completed += (_, _) =>
+                    {
+                        if (!host.Children.Contains(layer)) return;
+                        host.Children.Remove(layer);
+                        host.Children[0].Opacity = 1;
+                    };
+                    motion.BeginAnimation(MonthFlow.ProgressProperty, glide);
+                    return;
+                }
                 var tracking = new TranslateTransform();
-                host.Child.RenderTransform = tracking;
-                var move = new System.Windows.Media.Animation.DoubleAnimation(delta * host.ActualWidth * .24, 0,
+                host.Children[0].RenderTransform = tracking;
+                var move = new System.Windows.Media.Animation.DoubleAnimation(delta * (vertical ? host.ActualHeight : host.ActualWidth) * .24, 0,
                     TimeSpan.FromSeconds(.19))
                 {
                     EasingFunction = new System.Windows.Media.Animation.CubicEase
                     { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
                 };
-                tracking.BeginAnimation(TranslateTransform.XProperty, move);
-                agenda.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(.2, 1, TimeSpan.FromSeconds(.19)));
+                tracking.BeginAnimation(vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty, move);
             }
         }
         void Today() { ChooseDay(DateTime.Today); Refresh(); }
-        FrameworkElement Cell(DateTime day, bool tall)
+        FrameworkElement Cell(DateTime day, bool tall, DateTime displayed)
         {
-            bool selected = day == activeDate, today = day == DateTime.Today;
+            bool selected = day == displayed, today = day == DateTime.Today;
             var entries = On(day).ToList();
             var number = Caption(day.Day.ToString(), 15, selected ? Brushes.White : today ? Accent : BodyInk, selected || today);
             number.HorizontalAlignment = HorizontalAlignment.Center;
@@ -238,8 +295,9 @@ internal static partial class Planner
                 content.Children.Add(details);
             }
             content.VerticalAlignment = VerticalAlignment.Center;
-            if (mode == 0 && day.Month != activeDate.Month) content.Opacity = .43;
+            if (mode == 0 && day.Month != displayed.Month) content.Opacity = .43;
             var cell = Tile(content, selected ? Ui.Brush("#1CC83F50") : null, 10);
+            cell.Tag = day;
             cell.Margin = new Thickness(1.5);
             cell.Cursor = Cursors.Hand;
             cell.ToolTip = LabelDay(day) + string.Concat(entries.Select(e => "\n" + (e.IsDone(day) ? "✓  " : "") + e.Title));
@@ -257,9 +315,15 @@ internal static partial class Planner
             };
             cell.MouseLeftButtonDown += (_, args) =>
             {
-                if (args.ClickCount == 2) { ChooseDay(day); args.Handled = true; Add(day); }
+                if (args.ClickCount != 2) return;
+                // Picking an adjacent month can put a different date under the second click.
+                var target = lastPick == activeDate ? activeDate : day;
+                lastPick = null;
+                args.Handled = true;
+                ChooseDay(target);
+                Add(target);
             };
-            cell.MouseLeftButtonUp += (_, _) => { ChooseDay(day); Refresh(); };
+            cell.MouseLeftButtonUp += (_, _) => { lastPick = day; ChooseDay(day); Refresh(); };
             Menu(cell, Option("添加日程", () => Add(day)), Option("添加待办", () => Add(day, true)),
                 Option("查看当天时间轴", () => { ChooseDay(day); mode = 2; UpdatePicker(); Refresh(); }));
             return cell;
@@ -314,32 +378,32 @@ internal static partial class Planner
             var body = mode == 2 ? Timeline(entries) : Ui.Scroll(Ui.Col(entries.Select(e => EventRow(e, e.At(activeDate)!.Value, false)).ToArray()));
             return Dock(body, top: header, bottom: add);
         }
+        FrameworkElement DateGrid(DateTime displayed)
+        {
+            if (mode == 0) return WrapDates(new MonthFlow(displayed, displayed, Cell));
+            var row = new UniformGrid { Columns = 7 };
+            for (int j = 0; j < 7; j++) row.Children.Add(Cell(Monday(displayed).AddDays(j), mode == 1, displayed));
+            return WrapDates(row);
+        }
+        FrameworkElement WrapDates(FrameworkElement grid)
+        {
+            var weekHeader = Weekdays();
+            foreach (TextBlock label in weekHeader.Children)
+                if (label.Text is "六" or "日") label.Foreground = Accent;
+            var layout = Dock(grid, top: weekHeader);
+            return mode == 0 ? Dock(Tile(layout, Ui.Tone("#F8F8F7", "#29262E"), 15, new Thickness(9)),
+                bottom: Space(Caption("滑动翻月 · 双击添加 · 拖动改期 · ✓ 已完成", 10.5, Secondary), 0, 9)) : layout;
+        }
         void Refresh()
         {
+            CancelDrag();
             bool full = mode == 0;
             month.Child = MonthLabel(activeDate, date => { ChooseDay(date); Refresh(); }, 17);
             zoom.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
             zoom.Content = Ui.Row(Icon("expand", 15), Space(Caption(expandedWeek ? "收起选中周" : "展开选中周", 12, Secondary), 6));
             range.Text = mode == 1 ? $"{Monday(activeDate):MM/dd} – {Monday(activeDate).AddDays(6):MM/dd}" : "";
-            var first = full ? new DateTime(activeDate.Year, activeDate.Month, 1) : activeDate;
-            var start = Monday(first);
-            int weeks = full ? ((first - start).Days + DateTime.DaysInMonth(first.Year, first.Month) + 6) / 7 : 1;
-            var grid = new Grid();
-            for (int i = 0; i < weeks; i++)
-            {
-                bool tall = mode == 1 || full && expandedWeek && start.AddDays(i * 7) == Monday(activeDate);
-                grid.RowDefinitions.Add(new() { Height = new GridLength(tall ? 1.85 : 1, GridUnitType.Star) });
-                var row = new UniformGrid { Columns = 7 };
-                Grid.SetRow(row, i);
-                for (int j = 0; j < 7; j++) row.Children.Add(Cell(start.AddDays(i * 7 + j), tall));
-                grid.Children.Add(row);
-            }
-            var weekHeader = Weekdays();
-            foreach (TextBlock label in weekHeader.Children)
-                if (label.Text is "六" or "日") label.Foreground = Accent;
-            var layout = Dock(grid, top: weekHeader);
-            host.Child = full ? Dock(Tile(layout, Ui.Tone("#F8F8F7", "#29262E"), 15, new Thickness(9)),
-                bottom: Space(Caption("滑动翻月 · 双击添加 · 拖动改期 · ✓ 已完成", 10.5, Secondary), 0, 9)) : layout;
+            host.Children.Clear();
+            host.Children.Add(DateGrid(activeDate));
             agenda.Child = Appointments();
             surface.Children.Clear();
             surface.ColumnDefinitions.Clear();
@@ -374,7 +438,7 @@ internal static partial class Planner
         int amount = 0;
         long previous = 0;
         bool paged = false;
-        void Wheel(int delta)
+        void Wheel(int delta, bool vertical = false)
         {
             long now = Environment.TickCount64;
             if (now - previous > 165 || Math.Sign(amount) != Math.Sign(delta))
@@ -386,13 +450,13 @@ internal static partial class Planner
             amount += delta;
             if (paged || Math.Abs(amount) < 60) return;
             paged = true;
-            PageBy(-Math.Sign(amount));
+            PageBy(-Math.Sign(amount), vertical);
         }
         host.PreviewMouseWheel += (_, e) =>
         {
-            if (Keyboard.Modifiers == ModifierKeys.Shift || (mode == 0 && Keyboard.Modifiers == ModifierKeys.None))
+            if (Keyboard.Modifiers is ModifierKeys.Shift or ModifierKeys.None)
             {
-                Wheel(e.Delta);
+                Wheel(e.Delta, Keyboard.Modifiers == ModifierKeys.None);
                 e.Handled = true;
             }
         };
@@ -412,19 +476,92 @@ internal static partial class Planner
             source?.AddHook(HorizontalWheel);
         };
         page.Unloaded += (_, _) => source?.RemoveHook(HorizontalWheel);
-        Point? touch = null;
-        host.PreviewTouchDown += (_, e) => { touch = e.GetTouchPoint(host).Position; };
-        host.PreviewTouchUp += (_, e) =>
+        // WPF promotes the primary touch to mouse. Keep both paths on the same
+        // gesture, and leave the agenda untouched until release.
+        void CancelDrag()
         {
-            if (touch == null) return;
-            var delta = e.GetTouchPoint(host).Position - touch.Value;
-            touch = null;
-            if (delta.Length < 40 || (Math.Abs(delta.X) < Math.Abs(delta.Y) && mode != 0)) return;
-            PageBy(-Math.Sign(Math.Abs(delta.X) > Math.Abs(delta.Y) ? delta.X : delta.Y));
-            e.Handled = true;
+            if (pan == null) return;
+            pan = null;
+            slide = null;
+            previewDirection = 0;
+            if (host.Children.Count > 1) host.Children.RemoveAt(1);
+            host.Children[0].Opacity = 1;
+            host.Children[0].RenderTransform = Transform.Identity;
+            if (host.IsMouseCaptured) host.ReleaseMouseCapture();
+        }
+        host.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None || !Mouse.Capture(host, CaptureMode.SubTree)) return;
+            if (host.Children.Count > 1) host.Children.RemoveAt(1);
+            host.Children[0].Opacity = 1;
+            pan = new CalendarDrag(e.GetPosition(host));
         };
+        host.PreviewMouseMove += (_, e) =>
+        {
+            if (pan == null) return;
+            if (e.LeftButton != MouseButtonState.Pressed) { CancelDrag(); return; }
+            if (!pan.Move(e.GetPosition(host))) return;
+            lastPick = null;
+            e.Handled = true;
+            if (!SystemParameters.ClientAreaAnimation) return;
+            bool vertical = pan.Vertical == true;
+            if (mode == 0 && vertical)
+            {
+                if (previewDirection != pan.Direction)
+                {
+                    previewDirection = pan.Direction;
+                    if (host.Children.Count > 1) host.Children.RemoveAt(1);
+                    var target = Destination(previewDirection);
+                    slide = target == activeDate || previewDirection == 0 ? null : new MonthFlow(activeDate, target, Cell);
+                    host.Children[0].Opacity = slide == null ? 1 : 0;
+                    if (slide != null)
+                    {
+                        var layer = WrapDates(slide);
+                        layer.IsHitTestVisible = false;
+                        host.Children.Add(layer);
+                    }
+                }
+                if (slide != null) slide.Progress = MonthProgress(pan.Distance);
+                return;
+            }
+            if (mode == 2 && Monday(activeDate) == Monday(Destination(pan.Direction)))
+            {
+                if (host.Children.Count > 1) host.Children.RemoveAt(1);
+                previewDirection = 0;
+                host.Children[0].RenderTransform = Transform.Identity;
+                return;
+            }
+            double span = vertical ? host.ActualHeight : host.ActualWidth;
+            double shift = Math.Clamp(pan.Distance, -span, span);
+            TranslateTransform Translation(double d) => new(vertical ? 0 : d, vertical ? d : 0);
+            if (previewDirection != pan.Direction)
+            {
+                if (host.Children.Count > 1) host.Children.RemoveAt(1);
+                previewDirection = pan.Direction;
+                if (previewDirection != 0)
+                {
+                    var next = DateGrid(Destination(previewDirection));
+                    next.IsHitTestVisible = false;
+                    host.Children.Add(next);
+                }
+            }
+            host.Children[0].RenderTransform = Translation(shift);
+            if (host.Children.Count > 1) host.Children[1].RenderTransform = Translation(shift + previewDirection * span);
+        };
+        host.PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            if (pan == null) return;
+            bool dragged = pan.Move(e.GetPosition(host)), vertical = pan.Vertical == true;
+            int commit = pan.Commit;
+            double progress = slide?.Progress ?? 0;
+            CancelDrag();
+            e.Handled = dragged;
+            if (commit != 0) PageBy(commit, vertical, progress);
+        };
+        host.LostMouseCapture += (_, _) => CancelDrag();
         page.PreviewKeyDown += (_, e) =>
         {
+            if (e.Key == Key.Escape && pan != null) { CancelDrag(); e.Handled = true; return; }
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
             switch (e.Key)
             {

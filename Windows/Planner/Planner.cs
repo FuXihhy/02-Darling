@@ -377,6 +377,7 @@ internal static partial class Planner
         e.Toggle(day);
         Save();
         DrawReminders();
+        RefreshLinkedNote(e);
         refreshTasks?.Invoke();
         refreshCalendar?.Invoke();
         if (e.Offsets.Count > 0) Hub.MarkEvent(e.Id, e.Cycle == 0 ? null : day.Date, e.IsDone(day));

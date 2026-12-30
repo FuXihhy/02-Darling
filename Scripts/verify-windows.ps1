@@ -22,7 +22,7 @@ foreach ($mode in $modes) {
     $info.FileName = $exe
     $info.WorkingDirectory = Split-Path -Parent $exe
     $info.Arguments = $mode
-    if ($Render -and $mode -like '--self-test*') { $info.Arguments += ' --render' }
+    if ($Render -and ($mode -like '--self-test*' -or $mode -eq '--desktop-test')) { $info.Arguments += ' --render' }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true

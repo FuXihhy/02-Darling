@@ -109,6 +109,15 @@ internal static partial class Hub
                 Assert(pet.IsVisible && !Main.IsVisible, "background start");
                 Go("我的 02"); await Task.Delay(200);
                 Assert(Main.IsVisible && preview?.IsLoaded == true, "activate");
+                ShellChecks();
+                FlightChecks();
+                lastPinch = Environment.TickCount64 - 500;
+                Pinch(1, false); Assert(Cargo.Popup?.IsVisible == true, "pinch open");
+                lastPinch = Environment.TickCount64;
+                Pinch(-1, false); Assert(Cargo.Popup!.IsVisible, "reject consecutive pinch");
+                lastPinch = Environment.TickCount64 - 500;
+                Pinch(-1, false); Assert(!Cargo.Popup.IsVisible, "pinch close");
+                Console.WriteLine("PASS cargo gestures · open / debounce / close");
                 Main.Close(); Assert(!Main.IsVisible && pet.IsVisible, "close to desktop");
                 Planner.GoDay(DateTime.Today.AddDays(1));
                 Assert(Main.IsVisible && current == "日历", "reopen from reminder");
@@ -123,7 +132,7 @@ internal static partial class Hub
                 O.Favorites.Add("tilt");
                 O.Edge = "top"; Position(false); Resize(265);
                 Assert(pet.Top == WorkArea(PetBounds).Top && actor.Edge == "top", "keep top edge while resizing");
-                Quit();
+                ShellQuit();
             }
             catch (Exception ex) { failure = ex; quitting = true; Application.Current.Shutdown(1); }
         }
@@ -148,7 +157,9 @@ internal static partial class Hub
             CreateMain(); PreparePet();
             Main.Opacity = 0; Main.ShowActivated = false; Main.ShowInTaskbar = false; Main.WindowStartupLocation = WindowStartupLocation.Manual;
             Main.Left = Main.Top = -15000; pet.Opacity = 0;
-            CheckActor(render); CheckMemory(); Sound.Test();
+            CheckJoints(); CheckCarry(render);
+            if (render && !Ui.Dark) CheckCarryPixels();
+            CheckActor(render); LegChecks(render); CheckMemory(); Sound.Test();
             Console.WriteLine("PASS sound · 12 stereo WAVs, timer pause / reload / expiration");
             Planner.Test(); Console.WriteLine("PASS calendar / notes / tasks / wishes / DST / recovery");
             Connect.Test(); Console.WriteLine("PASS synthetic jobs / CLI / model requests / private context / schedule draft");
@@ -170,6 +181,8 @@ internal static partial class Hub
                 Assert(tool.ActualWidth is >= 348 and <= 376, "popover width");
                 Capture(tool, focus ? "focus" : "sound", render); Sound.CloseTools();
             }
+            Sound.CheckControls();
+            ExerciseWorkspace();
             var sample = OrbitSample(.7); sample.Measure(new Size(512, 208)); sample.Arrange(new Rect(0, 0, 512, 208));
             Capture(sample, "orbit", render);
             var speech = Speech("你一来，我就开心了。", false); speech.Measure(new Size(330, 150)); speech.Arrange(new Rect(speech.DesiredSize));
@@ -199,7 +212,7 @@ internal static partial class Hub
             Console.WriteLine("PASS production windows · 7 tabs, presentation, recall, size, cargo to task");
             quitting = true; Finish(); Main.Close(); pet.Close();
             if (!render) RemoveTestData();
-            Console.WriteLine("PASS 02 · Darling for Windows 0.1.0 (42)");
+            Console.WriteLine("PASS 02 · Darling for Windows 0.1.0 (43)");
             return 0;
         }
         catch (Exception ex)

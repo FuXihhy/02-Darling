@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Net.Http;
+using System.Threading;
 using System.Text;
 using System.Text.Json;
 using static Darling.JobState;
@@ -81,6 +83,7 @@ internal static partial class Connect
         Check(ChatHttp.Parse(Bytes("""{"choices":[{"finish_reason":"stop","message":{"content":"<think>private</think> 在呢"}}]}"""), ds) == "在呢", "过滤推理文本");
         Reject(() => ChatHttp.Parse(Bytes("""{"choices":[{"finish_reason":"length","message":{"content":"private"}}]}"""), ds), "截断回复");
         Reject(() => ChatHttp.Parse(new byte[524289], open), "超长回复");
+        CheckOfflineFlow(Check);
         var later = DateTime.Today.AddDays(1).AddHours(14);
         foreach (string title in new[] {
             "备份 /Volumes/Example/demo.pdf", @"归档 D:\Examples\demo.pdf", @"共享 \\server\example",
@@ -127,6 +130,17 @@ internal static partial class Connect
         { Date.Hour: 14, Offsets: [37, 0] }, "不重复扣除提前量");
         Reject(() => ParseDraft("""{"title":"组会","local":"2027-02-29 14:00"}"""), "不存在日期");
         Reject(() => ParseDraft("""{"title":"组会","local":"2028-02-29 14:00","offsets":[525601]}"""), "超长提前量");
+        foreach (var invalid in new[] { "[]", "[1.5]", "[-1]", "[false]", "[2147483648]", "7" })
+            Reject(() => ParseDraft("{\"title\":\"会面\",\"local\":\"2028-02-29 14:00\",\"offsets\":" + invalid + "}"), "无效提前量 " + invalid);
+        Check(ParseDraft("""{"title":" 见面 ","local":"2028-02-29 14:00"}""") is { Title: "见面", Offsets: [0] }
+            && ParseDraft("""{"title":"提醒","local":"2028-02-29 14:00","offsets":[525600]}""") is { Offsets: [525600] },
+            "旧草稿默认准时和 365 天上界");
+        var draftAccount = Credentials.Scope(ds, ChatHttp.Target(ds), true);
+        Credentials.Change(draftAccount, new string('a', 512), true);
+        Reject(() => Credentials.Change(draftAccount, new string('b', 513), true), "日程草稿密钥上限");
+        Check(Credentials.Read(draftAccount, true).Length == 512 && Credentials.Read(Credentials.Scope(ds, ChatHttp.Target(ds))) == "",
+            "日程草稿不能覆盖聊天密钥");
+        Credentials.Change(draftAccount, null, true);
         int announced = 0;
         var reader = new ChatCLI.ReplyReader(false, id => { if (id == "thr_fixture") ++announced; });
         foreach (var line in new[] {
@@ -191,10 +205,25 @@ internal static partial class Connect
         File.WriteAllText(file, request + "\n" + request + "\n");
         var running = Read();
         Check(running.Questions == 1 && running.Title == "合成任务" && running.Elapsed(now) == "00:40", "待答去重");
+        const string ack = """{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_one","output":"accepted"}}""";
+        const string oldEnd = """{"type":"event_msg","payload":{"type":"task_complete","turn_id":"old"}}""";
+        File.AppendAllText(file, ack + "\n" + oldEnd + "\n" + oldEnd.Replace("task_complete", "turn_aborted") + "\n");
+        Check(Read().Questions == 1, "M08 旧轮次的结束或中断与工具回执均不清除新轮次待答");
+        File.AppendAllText(file, request.Replace("call_one", "call_two") + "\n" +
+            request.Replace("call_one", "call_old").Replace("\"new\"", "\"old\"") + "\n");
+        Check(Read().Questions == 2, "同轮并发问题与过期问题");
+        File.AppendAllText(file, reply.Replace("call_one", "call_two").Replace("question_reply", "question_dismissed") + "\n");
+        Check(Read().Questions == 1, "关闭一个问题保留另一个");
         File.AppendAllText(file, reply.Replace("user\",\"content", "assistant\",\"content") + "\n" + reply);
         Check(Read().Questions == 1, "忽略未写完的回复与引用");
         File.AppendAllText(file, "\n");
         Check(Read().Questions == 0 && Read(now.AddHours(1)).State == 状态未知, "拆行回复与过时轮次");
+        File.AppendAllText(file, request + "\n" + oldEnd.Replace("\"old\"", "\"new\"") + "\n");
+        Check(Read().Questions == 0, "M08 对应轮次结束才清除提问");
+        File.WriteAllText(file, request + "\n");
+        Check(Read().Questions == 1, "事件文件截断后重建待答");
+        SyntheticDb(history, $"INSERT INTO thread_items VALUES('{alias}','new','approvalRequest',2,1799999999500,NULL);");
+        Check(Read() is { State: 等待确认, Questions: 1, Waiting: 2 }, "待答和待确认并存");
         SyntheticDb(history, $"UPDATE thread_turns SET status='completed',completed_at=1799999999 WHERE thread_id='{alias}';");
         var finished = Read();
         Check(Changes([running], [finished], now.AddSeconds(-2), now) == "completed" &&
@@ -240,6 +269,8 @@ internal static partial class Connect
         try
         {
             prefs = new Preferences { Codex = true, Agy = true };
+            Check(Rank(running, now) == 0 && Rank(finished, now) == 1 && Rank(finished, now.AddMinutes(prefs.Retain)) == 3 &&
+                Rank(initial, now) == 2, "待答、完成、运行排序和单独过期");
             current = cards = [finished, done, running, initial];
             var ticker = new List<Action>();
             var work = FloatContent(cards, 4, ticker);
@@ -258,6 +289,8 @@ internal static partial class Connect
             var page = Jobs();
             page.Measure(new Size(680, 530));
             page.Arrange(new Rect(0, 0, 680, 530));
+            CheckPageActions(page, running, Check);
+            CheckRecentPreview(Check);
             foreach (var provider in Enum.GetValues<Provider>())
             {
                 prefs.Source = provider;
@@ -267,6 +300,7 @@ internal static partial class Connect
             }
             prefs.Names = false;
             Check(Project(running) == "" && !JobHelp(running).Contains("合成任务"), "浮窗隐藏名称");
+            Console.WriteLine("PASS Connections · M08 stale turns / concurrent questions / mixed approval / expiry / draft boundaries");
         }
         finally
         {
@@ -274,6 +308,134 @@ internal static partial class Connect
             current = oldRows;
             cards = oldCards;
         }
+    }
+
+    static void CheckPageActions(FrameworkElement page, Job running, Action<bool, string> check)
+    {
+        static IEnumerable<T> Find<T>(DependencyObject node)
+        {
+            if (node is T item) yield return item;
+            foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+                foreach (var part in Find<T>(child)) yield return part;
+        }
+        static void Click(DependencyObject root, string name)
+        {
+            var button = Find<Button>(root).Single(b => b.Content as string == name || b.ToolTip as string == name);
+            if (!button.IsEnabled) throw new InvalidOperationException(name + " 未启用");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        bool Has(string label) => Find<TextBlock>(page).Any(t => t.Text == label);
+        var search = Find<TextBox>(page).Single();
+        search.Text = "不匹配的合成名称";
+        check(Has("没有匹配的任务"), "项目筛选空结果");
+        Click(page, "清除筛选");
+        check(search.Text.Length == 0 && Has("合成任务"), "项目清除筛选");
+        search.Text = "Antigravity";
+        check(!Has("合成任务") && Has("Antigravity"), "按项目来源搜索");
+        search.Text = "星图";
+        check(Has("合成任务") && !Has("Antigravity"), "按项目名称搜索");
+        prefs.Names = false;
+        page.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        check(search.Text == "" && !Has("合成任务") && Has("已隐藏的对话"), "隐藏名称清空筛选");
+        page.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+        var tomorrow = DateTime.Today.AddDays(1);
+        var jobWindow = new Window();
+        jobWindow.Content = ReminderEditor(jobWindow, new("", tomorrow, [0]), running);
+        Click(jobWindow, "明早 09:00");
+        Planner.CheckReminderWrite(() => Click(jobWindow, "添加提醒"), "查看 Codex 对话", tomorrow.AddHours(9), running.Link, 0);
+        recentReminder = null;
+        prefs.Names = true;
+
+        int calls = 0;
+        var window = new Window();
+        var scheduled = tomorrow.AddHours(14);
+        window.Content = DraftBody(window, "明天下午两点开会，提前 37 分钟提醒", messages =>
+        {
+            calls++;
+            check(messages.Length == 2 && messages[1].content.Contains("明天下午") &&
+                messages.All(m => !m.content.Contains("draft-test-key")), "单独的草稿上下文");
+            return Task.FromResult(JsonSerializer.Serialize(new { title = "会议", local = scheduled.ToString("yyyy-MM-dd HH:mm"), offsets = new[] { 37 } }));
+        });
+        Find<PasswordBox>(window).Single().Password = "draft-test-key";
+        Click(window, "预览发送内容");
+        check(calls == 0 && Find<TextBox>(window).All(t => t.IsReadOnly), "预览不自动发送");
+        Click(window, "返回修改");
+        Click(window, "预览发送内容");
+        Click(window, "发送并生成");
+        check(calls == 1, "草稿只发送一次");
+        Find<TextBox>(window).Single(t => t.Text == "会议").Text = "复核会议";
+        Planner.CheckReminderWrite(() => Click(window, "存入本地日历"), "复核会议", scheduled, null, 37);
+        Console.WriteLine("PASS Connections · project filters / hide names / job reminder / offline draft preview to verified calendar write");
+    }
+
+    sealed class OfflineResponse(int status, byte[] body) : HttpMessageHandler
+    {
+        internal int Calls;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)status)
+            {
+                Content = new ByteArrayContent(body)
+            });
+        }
+    }
+
+    static void CheckOfflineFlow(Action<bool, string> check)
+    {
+        const string ok = """{"choices":[{"finish_reason":"stop","message":{"content":"收到"}}]}""";
+        var model = new ModelProfile("fixture", "https://example.invalid/v1");
+        string Simulate(int status, byte[] bytes, CancellationToken token = default)
+        {
+            using var handler = new OfflineResponse(status, bytes);
+            using var client = new HttpClient(handler);
+            using var request = ChatHttp.Request(Provider.Compatible, model, [new("user", "测试")], "test-only");
+            try { return ChatHttp.Exchange(client, request, Provider.Compatible, token).GetAwaiter().GetResult(); }
+            finally { check(handler.Calls == (token.IsCancellationRequested ? 0 : 1), "单次模拟 HTTP 发送"); }
+        }
+        check(Simulate(200, Encoding.UTF8.GetBytes(ok)) == "收到", "模拟响应正文");
+        foreach (int status in new[] { 307, 401, 402, 429, 500, 200 })
+        {
+            try { Simulate(status, status == 200 ? new byte[524289] : "private"u8.ToArray()); }
+            catch (ChatFailure e) when (!e.Message.Contains("private")) { continue; }
+            throw new InvalidOperationException("模拟 HTTP 错误未拦截 " + status);
+        }
+        try { Simulate(200, [], new CancellationToken(true)); throw new InvalidOperationException("未取消请求"); }
+        catch (OperationCanceledException) { }
+
+        static IEnumerable<T> Find<T>(DependencyObject root)
+        {
+            if (root is T element) yield return element;
+            foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+                foreach (var part in Find<T>(child)) yield return part;
+        }
+        var seen = new List<Message[]>();
+        var window = new Window();
+        var content = ChatBody(window, (messages, _) =>
+        {
+            seen.Add(messages);
+            return seen.Count == 2 ? Task.FromException<string>(new ChatFailure("请重试")) : Task.FromResult("收到");
+        });
+        window.Content = content;
+        var input = Find<TextBox>(content).Single(t => !t.IsReadOnly);
+        var send = Find<Button>(content).Single(b => b.ToolTip as string == "发送");
+        void Send() => send.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        check(seen.Count == 0, "打开聊天不自动发送");
+        input.Text = "第一轮"; Send();
+        attachment = new("今明日程", "明天 14:00");
+        input.Text = "第二轮"; Send();
+        check(input.Text == "第二轮" && attachment != null && turns.Count == 1 && !input.IsReadOnly, "失败恢复草稿和摘要");
+        Send();
+        check(input.Text.Length == 0 && turns.Count == 2 && attachment == null && seen[2].Last().content.Contains("14:00"),
+            "重试成功消费一次性摘要");
+        input.Text = "第三轮"; Send();
+        check(seen.Last().Length == 4 && seen.Last()[1].content == "第一轮" &&
+            seen.Last().All(m => !m.content.Contains("第二轮") && !m.content.Contains("14:00")), "隔离一次性摘要及回复");
+        window.Close();
+        turns.Clear();
+        draft = "";
+        Console.WriteLine("PASS Chat · WPF send / retry / one-use attachment / in-memory HTTP status, size and cancellation");
     }
 
     // Exercise the real Save button with a pending profile edit. Validating

@@ -102,8 +102,7 @@ internal static partial class Connect
     // The face occupies this square in the same source plate as the pet.
     static readonly Lazy<BitmapSource> face = new(() =>
     {
-        var original = new BitmapImage(new Uri("pack://application:,,,/Portrait.png"));
-        var crop = new CroppedBitmap(original, new Int32Rect(173, 0, 683, 683));
+        var crop = new CroppedBitmap(Portrait.Artwork, new Int32Rect(173, 0, 683, 683));
         crop.Freeze();
         return crop;
     });

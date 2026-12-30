@@ -11,7 +11,7 @@
     <AssemblyName>Darling</AssemblyName>
     <RootNamespace>Darling</RootNamespace>
     <Product>02 · Darling</Product>
-    <Version>0.1.0.42</Version>
+    <Version>0.1.0.43</Version>
     <ApplicationIcon>Darling.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>

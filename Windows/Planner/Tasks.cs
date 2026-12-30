@@ -190,7 +190,8 @@ internal static partial class Planner
             redraw();
         }), true);
     }
-    private static void Detail(Item t)
+    private static void Detail(Item t) => TaskEditor(t).ShowDialog();
+    private static Window TaskEditor(Item t)
     {
         var dialog = Dialog("待办详情", 497, 541);
         var title = Ui.Input(t.Title);
@@ -331,7 +332,7 @@ internal static partial class Planner
             t.Detail = detail.Text;
             CommitTasks();
         };
-        dialog.ShowDialog();
+        return dialog;
     }
 
     private static string ShortDate(DateTime date, Entry e)

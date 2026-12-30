@@ -51,8 +51,9 @@ internal static partial class Connect
         window.Content = DraftBody(window, text);
         window.ShowDialog();
     }
-    static FrameworkElement DraftBody(Window window, string text)
+    static FrameworkElement DraftBody(Window window, string text, Func<Message[], Task<string>>? fixture = null)
     {
+        if (fixture != null && !Hub.Testing) throw new InvalidOperationException();
         const Provider kind = Provider.DeepSeek;
         string scope = Credentials.Scope(kind, ChatHttp.Target(kind), true);
         var initial = Input(text);
@@ -169,7 +170,9 @@ internal static partial class Connect
                     status.Text = "正在生成草稿…";
                     try
                     {
-                        string response = await ChatHttp.Reply(kind, ModelProfile.Default(kind), preview, secret, request.Token, true);
+                        string response = fixture == null
+                            ? await ChatHttp.Reply(kind, ModelProfile.Default(kind), preview, secret, request.Token, true)
+                            : await fixture(preview);
                         if (request.IsCancellationRequested) return;
                         var schedule = ParseDraft(response);
                         key.Clear();

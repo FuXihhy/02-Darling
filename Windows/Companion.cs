@@ -36,6 +36,26 @@ internal static partial class Hub
             return parts.Count == 0 ? null : $"近 {O.Days} 天，" + string.Join("，", parts) + "。";
         }
     }
+
+    // The settings pane can count anonymous records. Chat may only describe
+    // an observed local day after matching a still-visible, authorized job.
+    internal static bool CompletedYesterday(DateTime utcNow)
+    {
+        if (!ChatEnabled || Presenting || memoryBlocked || O.Days <= 1 || ShareAgenda == 0) return false;
+        int today = DateOnly.FromDateTime(utcNow.ToLocalTime()).DayNumber;
+        return memory.Done.TryGetValue(today - 1, out var done) && done.Count != 0;
+    }
+    internal static int? RememberedJobAge(Job job, DateTime utcNow)
+    {
+        if (!ChatEnabled || Presenting || memoryBlocked || O.Days <= 0 || !ShareWork || !Connect.NamedJobs ||
+            job.State != JobState.本轮结束 || job.Estimated || job.IncompleteName || job.Start is not DateTime start ||
+            start > utcNow || job.End is DateTime end && (end < start || end > utcNow) ||
+            string.IsNullOrWhiteSpace(job.Project) || job.Project == "未分组") return null;
+        int day = DateOnly.FromDateTime(start.ToLocalTime()).DayNumber;
+        int age = DateOnly.FromDateTime(utcNow.ToLocalTime()).DayNumber - day;
+        if (age < 0 || age >= O.Days || !memory.Work.TryGetValue(day, out var observed)) return null;
+        return observed.Contains(memory.Token(job.Source + ":" + job.Project.Normalize())) ? age : null;
+    }
     static void StoreDiary()
     {
         if (memoryBlocked) return;
@@ -72,6 +92,7 @@ internal static partial class Hub
     }
     public static void ForgetWork()
     {
+        DismissSpeech(false);
         observedSince = DateTime.Now;
         if (memory.Work.Count > 0) { memory.Work.Clear(); StoreDiary(); }
     }
@@ -180,7 +201,7 @@ internal static partial class Hub
     }
     static void Speak(string? request, bool animate = true)
     {
-        if (Presenting || !visible || Testing || ship != null) return;
+        if (Presenting || !visible || Testing && !panelProbe || ship != null) return;
         var now = DateTime.Now;
         var random = Random.Shared;
         var topic = request ?? "hello"; Action? link = null;

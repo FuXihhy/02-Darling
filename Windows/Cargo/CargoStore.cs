@@ -220,6 +220,9 @@ internal static partial class Cargo
 
         public void Edit(Item item, string text)
         {
+            var latest = Entries.FirstOrDefault(candidate => candidate.Id == item.Id);
+            if (latest == null || latest.Text != item.Text) throw new IOException("资料已变更，请重新打开后再编辑。");
+            item = latest; // Keep a group, pin or new name assigned in the other shelf window.
             var next = item with { Text = item.Kind == Kind.Link ? text.Trim() : text };
             var payload = Payload(next);
             var path = Local(item);

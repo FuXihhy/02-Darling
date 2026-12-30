@@ -229,9 +229,15 @@ internal static partial class Planner
     {
         int[] standard = [0, 5, 10, 15, 30, 60, 120, 1440];
         var leads = new HashSet<int>(selected);
+        HashSet<int> remembered = leads.Count == 0 ? [0] : new(leads);
         var root = Ui.Col();
         root.Width = 282;
-        void Submit() { Draw(); change(new(leads)); }
+        void Submit()
+        {
+            if (leads.Count > 0) remembered = new(leads);
+            Draw();
+            change(new(leads));
+        }
         void Add()
         {
             var dialog = Dialog("自定义提前提醒", 320, 207);
@@ -264,7 +270,8 @@ internal static partial class Planner
         {
             root.Children.Clear();
             bool on = leads.Count > 0;
-            var toggle = Ui.Switch("", on, yes => { if (yes) leads.Add(0); else leads.Clear(); Submit(); });
+            var toggle = Ui.Switch("", on, yes => { if (yes) leads.UnionWith(remembered); else leads.Clear(); Submit(); });
+            System.Windows.Automation.AutomationProperties.SetName(toggle, "启用提醒");
             toggle.Margin = new Thickness(0);
             var label = Ui.Row(Icon(on ? "bell.fill" : "bell", 14, Accent), Space(Caption("提前提醒", 12, Accent, true), 7),
                 Space(Caption($"已选 {leads.Count} 项", 10, Secondary), 9));

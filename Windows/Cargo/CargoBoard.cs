@@ -398,7 +398,11 @@ internal static partial class Cargo
             var id = rows[n].Id;
             var start = rows.FindIndex(i => i.Id == anchor);
             if (flags.HasFlag(ModifierKeys.Shift) && start >= 0)
-                selected = rows.Skip(Math.Min(n, start)).Take(Math.Abs(n - start) + 1).Select(i => i.Id).ToHashSet();
+            {
+                var range = rows.Skip(Math.Min(n, start)).Take(Math.Abs(n - start) + 1).Select(i => i.Id);
+                if (flags.HasFlag(ModifierKeys.Control)) selected.UnionWith(range);
+                else selected = range.ToHashSet();
+            }
             else
             {
                 anchor = id;
@@ -422,6 +426,7 @@ internal static partial class Cargo
             {
                 if (e.ClickCount == 2)
                 {
+                    Pick(press, ModifierKeys.None);
                     Open(rows[press].Id);
                     e.Handled = true;
                     return;
@@ -431,9 +436,7 @@ internal static partial class Cargo
             }
             else
             {
-                existing = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? [.. selected] : [];
-                selected = [.. existing];
-                MarkSelection();
+                StartMarquee(Keyboard.Modifiers);
             }
             origin = p;
             tiles.CaptureMouse();
@@ -449,7 +452,7 @@ internal static partial class Cargo
                 if (Math.Abs(p.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
                     Math.Abs(p.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
                 EndPress();
-                if (selected.Count == 0) return;
+                if (press >= rows.Count || !selected.Contains(rows[press].Id)) return;
                 Guard(() =>
                 {
                     var data = Outgoing(Data, Picked);
@@ -460,12 +463,24 @@ internal static partial class Cargo
                 return;
             }
             AutoScroll(e.GetPosition(scroll));
-            var rect = new Rect(start, p);
+            Sweep(new Rect(start, p));
+            e.Handled = true;
+        }
+
+        private void StartMarquee(ModifierKeys flags)
+        {
+            existing = (flags & (ModifierKeys.Control | ModifierKeys.Shift)) != 0 ? [.. selected] : [];
+            selected = [.. existing];
+            anchor = lead = null;
+            MarkSelection();
+        }
+
+        private void Sweep(Rect rect)
+        {
             selected = [.. existing];
             for (int n = 0; n < cards.Count; n++) if (rect.IntersectsWith(Box(n))) selected.Add(rows[n].Id);
             MarkSelection();
             ShowMarker(rect);
-            e.Handled = true;
         }
 
         private void Release(object sender, MouseButtonEventArgs e)

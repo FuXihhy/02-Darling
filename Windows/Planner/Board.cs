@@ -93,16 +93,37 @@ internal static partial class Planner
         open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         var heart = Symbol(w.Done ? "heart.fill" : "heart", Mark, w.Done ? "放回想做的事" : "已经如愿了", w.Done ? Accent : Secondary);
         var more = Symbol("more", () => { }, "更多", Accent);
-        more.Click += (_, _) => ShowMenu(more, Option("编辑想法和备注", EditWish), Option(w.Done ? "放回想做的事" : "如愿了", Mark), Option("移除", Remove));
+        Menu(host, Option("编辑想法和备注", EditWish), Option(w.Done ? "放回想做的事" : "如愿了", Mark), Option("移除", Remove));
+        more.Click += (_, _) =>
+        {
+            host.ContextMenu.PlacementTarget = more;
+            host.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            host.ContextMenu.IsOpen = true;
+        };
         host.Child = Dock(open, left: Handle("Darling.Wish", w.Id), right: Ui.Row(heart, more), bottom: Rule(28));
         host.MinHeight = 48;
         host.AllowDrop = true;
         host.Drop += (_, args) =>
         {
-            if (args.Data.GetData("Darling.Wish") is Guid id && book.Wishes.FirstOrDefault(s => s.Id == id) is Wish moved &&
-                Reorder(book.Wishes, moved, w, s => Matching(s) && s.Done == w.Done)) CommitTasks();
+            if (args.Data.GetData("Darling.Wish") is Guid id && book.Wishes.FirstOrDefault(s => s.Id == id) is Wish moved)
+                MoveWish(moved, w);
         };
         return host;
+    }
+    private static void MoveWish(Wish moved, Wish target)
+    {
+        var before = book.Wishes.ToList();
+        if (!Reorder(book.Wishes, moved, target, s => Matching(s) && s.Done == target.Done)) return;
+        var after = book.Wishes.ToList();
+        Remember("已调整顺序", () =>
+        {
+            if (after.SequenceEqual(book.Wishes))
+            {
+                book.Wishes.Clear();
+                book.Wishes.AddRange(before);
+            }
+        });
+        CommitTasks();
     }
     private static void DrawItems<T>(StackPanel list, List<T> rows, Func<T, bool> done, Func<T, FrameworkElement> render,
         string completed, bool show, Action toggle) where T : Row
@@ -293,7 +314,7 @@ internal static partial class Planner
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
             if (e.Key == Key.F) { search.Focus(); search.SelectAll(); }
             else if (e.Key == Key.N && section != 1) add.Focus();
-            else if (e.Key == Key.Enter && section == 2) Submit();
+            else if (e.Key == Key.Enter && section == 2 && (add.IsFocused || memo.IsFocused)) Submit();
             else if (e.Key == Key.Z && Keyboard.FocusedElement is not TextBox && undoTask != null) UndoTask();
             else if (section == 0 && activeTask is Item selected && book.Tasks.Contains(selected) && Visible(selected))
             {

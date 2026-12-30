@@ -7,7 +7,7 @@ internal static partial class Cargo
 {
     private static string[] TaskLines(string text, bool stripMarkers)
     {
-        var lines = text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var lines = text.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (!stripMarkers) return lines;
         // Strip bullets only for the preview. A decimal, date or version number must survive confirmation.
         return lines.Select(line => Regex.Replace(line, @"^(?:[-*•·]\s+|\d+(?:[、)]|\.(?!\d))\s*|☐\s*)?(?:\[ \]\s*)?", ""))
@@ -307,6 +307,7 @@ internal static partial class Cargo
             var sources = Picked.Where(i => i.Kind == Kind.Text).ToList();
             if (sources.Count == 0) return;
             var lines = TaskLines(string.Join("\n", sources.Select(i => i.Text)), true);
+            if (lines.Length == 0) { Notify("请先选择包含待办的文字。"); return; }
             if (Editor("从文字提取待办", "每行一件事，确认后加入待办清单。", string.Join("\n", lines), "添加待办") is not { } text) return;
             if (!pinned) Hide();
             Planner.AddTasks(TaskLines(text, false), sources.Select(i => i.Id));
@@ -362,6 +363,7 @@ internal static partial class Cargo
                 {
                     var step = e.Key switch { Key.Left => -1, Key.Right => 1, Key.Up => -columns, _ => columns };
                     var n = rows.FindIndex(i => i.Id == lead);
+                    if (n < 0) n = rows.FindIndex(i => selected.Contains(i.Id));
                     Pick(n < 0 ? 0 : Math.Clamp(n + step, 0, rows.Count - 1), modifiers);
                     RevealSelection();
                 }

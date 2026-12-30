@@ -241,12 +241,6 @@ internal static partial class Planner
         body.VerticalAlignment = VerticalAlignment.Center;
         return new Border { Height = height, Child = body };
     }
-    private static void ShowMenu(FrameworkElement source, params MenuItem[] items)
-    {
-        var menu = new ContextMenu { PlacementTarget = source, Placement = PlacementMode.Bottom };
-        foreach (var item in items) menu.Items.Add(item);
-        menu.IsOpen = true;
-    }
     private static void Popover(FrameworkElement anchor, Func<Action, UIElement> build)
     {
         var box = new Popup

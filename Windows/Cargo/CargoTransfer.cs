@@ -308,7 +308,7 @@ internal static partial class Cargo
                 Cancel();
                 if (reply.Text.Length == 0) Drafts[key] = prompt.Text;
                 else Drafts.Remove(key);
-                if (Drafts.Count > 12) Drafts.Remove(Drafts.Keys.First());
+                if (Drafts.Count > 12) Drafts.Remove(Drafts.Keys.First(k => k != key));
                 PreviewIds.Clear();
                 transfer = null;
             };
@@ -502,6 +502,8 @@ internal static partial class Cargo
 
         public void Prepare(string notice = "")
         {
+            // Cancel the old selection even when the new one fails validation.
+            Cancel();
             brief = null;
             confirm.IsChecked = false;
             RenderParts();

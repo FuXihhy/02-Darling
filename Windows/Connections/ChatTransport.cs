@@ -224,6 +224,12 @@ internal static class ChatHttp
             UseCookies = false,
             UseProxy = !Local(request.RequestUri!)
         });
+        return await Exchange(client, request, kind, token, draft).ConfigureAwait(false);
+    }
+
+    internal static async Task<string> Exchange(HttpClient client, HttpRequestMessage request, Provider kind,
+        CancellationToken token, bool draft = false)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(draft ? 40 : 90));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);

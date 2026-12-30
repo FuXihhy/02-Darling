@@ -45,7 +45,50 @@ internal static partial class Hub
     static bool visible = true, pass, dragging, bed, playlist, onlyFavorites;
     static Point? pressed, hoverOrigin;
     static Point grab;
-    static double grip, trail, patSide = 1;
+    static double patSide = 1;
+    static CarrySwing? swing;
+    static Point previousPointer, sourceGrip;
+    static double? heldBreath;
+    static bool AnimatedIdle => O.Pace != 0 && SystemParameters.ClientAreaAnimation;
+    static double Breath(double time)
+    {
+        if (!AnimatedIdle || !O.Breathing) return 0;
+        double cycle = time % 3.8 / 3.8;
+        return 6.5 * (1 - Cos(PI * (cycle < .43 ? cycle / .43 : (1 - cycle) / .57)));
+    }
+    static void Lift()
+    {
+        if (dragging || O.Frozen || pressed == null) return;
+        double now = Time;
+        dragging = true; previousPointer = pressed.Value;
+        heldBreath = Breath(now);
+        BeginEdgePull(now);
+        swing = AnimatedIdle ? new CarrySwing(sourceGrip, O.Height, now) : null;
+        Play("lifted");
+    }
+    static void DragTo(Point physical)
+    {
+        if (pressed == null || O.Frozen) return;
+        var target = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)physical.X, (int)physical.Y));
+        var factor = Dpi(target);
+        var p = new Point(physical.X / factor, physical.Y / factor); var delta = (physical - pressed.Value) / factor;
+        if (!dragging && delta.Length < 3) return;
+        Lift();
+        swing?.Move((physical - previousPointer) / factor, Time);
+        previousPointer = physical;
+        MoveToMonitor(target); O.Monitor = target.DeviceName;
+        var work = Work(target);
+        if (!DragEdge(p, delta, work, Time)) Place(p.X - grab.X, p.Y - grab.Y, work);
+        if (badge?.IsVisible == true) Anchor(badge);
+        Connect.FollowPet();
+    }
+    static void DropCarry()
+    {
+        dragging = false; heldBreath = null; swing?.Release(Time);
+        if (edgeMotion != null) ReleaseEdge(Time);
+        else { O.Left = pet.Left; O.Top = pet.Top; Play("land"); }
+        SaveOptions();
+    }
     static readonly Stopwatch clock = Stopwatch.StartNew();
     static double Time => clock.Elapsed.TotalSeconds;
     static double began, idleAt = 24, blinkAt = 2.7, blinkStart = -1, bubbleEnd, hoverAt, canHover;
@@ -53,8 +96,8 @@ internal static partial class Hub
     static string action = "";
     static readonly Queue<string> next = new();
     static Point look;
-    static Motion? leaving, lastPoseDrawn;
-    static double handoffDuration;
+    static readonly PoseHandoff handoff = new();
+    static long poseGeneration;
     static string lastAuto = "";
     static TextBlock? statusText;
 
@@ -73,6 +116,27 @@ internal static partial class Hub
         ResizeMode = ResizeMode.NoResize,
         SizeToContent = SizeToContent.WidthAndHeight
     };
+    static int pressCount, pointerGeneration;
+    static void ReleasePet(Point? up)
+    {
+        if (pressed == null) return;
+        int turn = ++pointerGeneration;
+        pressed = null; InterruptPointer();
+        if (dragging)
+        {
+            DropCarry();
+            return;
+        }
+        if (!up.HasValue) return;
+        if (pressCount == 2) { Planner.Sticky(); return; }
+        string key = TapAction(up.Value, pressCount, Time);
+        double since = began;
+        Later(System.Windows.Forms.SystemInformation.DoubleClickTime, () =>
+        {
+            if (turn == pointerGeneration && began == since && pet.IsVisible && orbit == null && !pass && !Presenting)
+                Play(key);
+        });
+    }
     static void PreparePet()
     {
         actor = new Portrait();
@@ -80,72 +144,27 @@ internal static partial class Hub
         pet.AllowDrop = true; WireDrop(pet); HookPinch(actor);
         Position(O.Left == null || O.Top == null);
         pet.Closing += (_, e) => { if (!quitting) { e.Cancel = true; Visible(false); } };
-        int clicks = 0, generation = 0;
-        void Lift()
-        {
-            if (dragging || O.Frozen || pressed == null) return;
-            dragging = true; Play("lifted");
-        }
         pet.MouseLeftButtonDown += (_, e) =>
         {
-            int turn = ++generation;
+            int turn = ++pointerGeneration;
             InterruptPointer();
             if (orbit != null) { CloseOrbit(); return; }
-            bubble?.Hide();
-            clicks = e.ClickCount;
+            DismissSpeech();
+            pressCount = e.ClickCount;
             pressed = PhysicalPointer(); grab = e.GetPosition(actor);
-            grip = actor.Landmark(grab).Y;
+            sourceGrip = actor.StagePoint(grab);
             pet.CaptureMouse(); e.Handled = true;
-            if (clicks != 2) Later(290, () => { if (turn == generation && pet.IsMouseCaptured && pressed != null) Lift(); });
+            if (pressCount != 2) Later(290, () => { if (turn == pointerGeneration && pet.IsMouseCaptured && pressed != null) Lift(); });
         };
         pet.MouseMove += (_, e) =>
         {
-            if (pressed == null || O.Frozen || e.LeftButton != MouseButtonState.Pressed) return;
-            var physical = PhysicalPointer();
-            var target = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)physical.X, (int)physical.Y));
-            var factor = Dpi(target);
-            var p = new Point(physical.X / factor, physical.Y / factor); var delta = (physical - pressed.Value) / factor;
-            if (!dragging && delta.Length < 3) return;
-            Lift();
-            MoveToMonitor(target); O.Monitor = target.DeviceName;
-            var work = Work(target);
-            var edge = PeekTarget(new Rect(p.X - grab.X, p.Y - grab.Y, pet.Width, pet.Height), work, delta, O.Edge);
-            if (edge != O.Edge)
-            {
-                O.Edge = edge; SizePet(); grab = new Point(pet.Width * .5, pet.Height * (edge == "" ? .32 : .5));
-                pressed = physical;
-            }
-            var left = p.X - grab.X; var top = p.Y - grab.Y;
-            trail = Clamp((left - pet.Left) / 30, -1, 1);
-            Place(left, top, work);
-            if (badge?.IsVisible == true) Anchor(badge);
-            Connect.FollowPet();
+            if (e.LeftButton == MouseButtonState.Pressed) DragTo(PhysicalPointer());
         };
-        void Release(Point? up)
-        {
-            if (pressed == null) return;
-            int turn = ++generation;
-            pressed = null; InterruptPointer();
-            if (dragging)
-            {
-                dragging = false; trail = 0; O.Left = pet.Left; O.Top = pet.Top; SaveOptions(); Play("land");
-                return;
-            }
-            if (!up.HasValue) return;
-            if (clicks == 2) { Planner.Sticky(); return; }
-            string key = TapAction(up.Value, clicks, Time);
-            double since = began;
-            Later(System.Windows.Forms.SystemInformation.DoubleClickTime, () =>
-            {
-                if (turn == generation && began == since && pet.IsVisible && orbit == null && !pass && !Presenting)
-                    Play(key);
-            });
-        }
-        pet.MouseLeftButtonUp += (_, e) => { Release(e.GetPosition(actor)); pet.ReleaseMouseCapture(); };
-        pet.LostMouseCapture += (_, _) => Release(null);
+        pet.MouseLeftButtonUp += (_, e) => { ReleasePet(e.GetPosition(actor)); pet.ReleaseMouseCapture(); };
+        pet.LostMouseCapture += (_, _) => ReleasePet(null);
         pet.MouseRightButtonDown += (_, e) =>
         {
-            ++generation; Release(null); pet.ReleaseMouseCapture();
+            ++pointerGeneration; ReleasePet(null); pet.ReleaseMouseCapture();
             e.Handled = true; if (orbit != null) CloseOrbit(); else OpenOrbit();
         };
         pet.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) CloseOrbit(); };
@@ -200,10 +219,15 @@ internal static partial class Hub
     }
     static void SizePet()
     {
+        // A resize or display reset can interrupt a release before PaintEdge
+        // gets its final frame. Finish the carry, including any queued wake.
+        bool interrupted = edgeMotion is { Released: true, Done: false } && !dragging && action == "lifted";
+        edgeMotion = null; actor.EdgeView = null;
         actor.Edge = O.Edge;
         bool full = O.Edge == "", side = O.Edge is "left" or "right";
         pet.Width = O.Height * (full ? 1220 : side ? 700 : 1030) / 1435d;
         pet.Height = O.Height * (full ? 1710 : side ? 1030 : 700) / 1435d;
+        if (interrupted) Play("land");
     }
     static void Place(double x, double y, Rect a)
     {
@@ -217,6 +241,7 @@ internal static partial class Hub
     }
     static void Position(bool reset)
     {
+        ForceCloseOrbit();
         if (reset) O.Edge = "";
         SizePet();
         var target = reset ? System.Windows.Forms.Screen.PrimaryScreen! : System.Windows.Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName == O.Monitor) ?? System.Windows.Forms.Screen.PrimaryScreen!;
@@ -228,6 +253,7 @@ internal static partial class Hub
     }
     static void Resize(double height)
     {
+        ForceCloseOrbit();
         var old = PetBounds;
         var work = WorkArea(old);
         O.Height = (int)Clamp(Round(height), 120, 520); SizePet();
@@ -245,7 +271,7 @@ internal static partial class Hub
     static void Visible(bool show)
     {
         if (show == visible) return;
-        visible = show; CloseOrbit(); Play("");
+        visible = show; ForceCloseOrbit(); Play("");
         if (!show) { hiddenAt = DateTime.UtcNow; Connect.CloseChat(); }
         if (!Testing && SystemParameters.ClientAreaAnimation && !Presenting && !Fullscreen() && (show || pet.IsVisible || ship != null)) Fly(show);
         else { EndFlight(); SyncPet(); if (show) Speak("recall"); }
@@ -257,7 +283,7 @@ internal static partial class Hub
         if (ship != null) { if (Presenting || Fullscreen()) EndFlight(); else return; }
         if (Presenting || Fullscreen())
         {
-            pet.Hide(); bubble?.Hide(); badge?.Hide(); CloseOrbit(); return;
+            pet.Hide(); DismissSpeech(false); badge?.Hide(); ForceCloseOrbit(); return;
         }
         if (visible)
         {
@@ -266,9 +292,9 @@ internal static partial class Hub
             if (!Testing && restTimer?.IsEnabled != true) StartAnimation();
             FollowDesktop(pet);
         }
-        else { pet.Hide(); bubble?.Hide(); CloseOrbit(); }
+        else { pet.Hide(); DismissSpeech(false); ForceCloseOrbit(); }
         FollowDesktopIfShown(Cargo.Popup);
-        if (bubble?.IsVisible == true) { FollowDesktop(bubble); return; }
+        if (bubble?.IsVisible == true) { if (pass) DismissSpeech(false); else if (speechFade.Opening) Anchor(bubble); return; }
         var text = Connect.Badge;
         if (text == null) { badge?.Hide(); return; }
         if (badge == null)
@@ -292,27 +318,46 @@ internal static partial class Hub
             SetLevel(w, O.Topmost); FollowDesktop(w); PassMouse(w, pass);
             return;
         }
-        var box = PetBounds; var area = WorkArea(box);
-        var item = (FrameworkElement)w.Content;
-        item.Measure(new Size(330, 350)); var size = item.DesiredSize;
-        w.Left = Clamp(box.Left + (box.Width - size.Width) / 2, area.Left, Max(area.Left, area.Right - size.Width));
-        double y = box.Top + box.Height * (O.Edge == "" ? .105 : 0) - size.Height - 5;
-        w.Top = y >= area.Top ? y : Min(area.Bottom - size.Height, box.Bottom + 4);
+        if (w.Content is not SpeechCard card) return;
+        PositionSpeech(w, card);
         if (!w.IsVisible) w.Show();
         SetLevel(w, O.Topmost);
-        FollowDesktop(w); PassMouse(w, pass);
+        FollowDesktop(w); PassMouse(w, pass || !card.Linked);
     }
     public static void Say(string message) => Say(message, null);
+    static bool panelProbe;
+    static readonly PanelAnimator speechFade = new(.17, .13, t =>
+    {
+        if (bubble?.Content is UIElement card) card.Opacity = Motion.Smooth(t);
+    }, shown =>
+    {
+        if (!shown)
+        {
+            bubble?.Hide();
+            if (bubble != null) bubble.Content = null;
+            if (visible && !Presenting && !quitting && Connect.Badge != null) SyncPet();
+        }
+    });
+    static void DismissSpeech(bool animate = true)
+    {
+        if (bubble?.IsVisible != true) return;
+        bubbleEnd = double.PositiveInfinity;
+        PassMouse(bubble, true);
+        speechFade.Start(false, 1, animate);
+    }
     static void Say(string message, Action? link)
     {
-        if (Testing || Presenting || !visible || pet?.IsVisible != true) return;
-        badge?.Hide(); bubble?.Close();
+        if (Testing && !panelProbe || pass || Presenting || !visible || pet?.IsVisible != true) return;
+        badge?.Hide();
         var card = Speech(message, link != null); card.Cursor = Cursors.Hand;
-        var w = Overlay(card); bubble = w;
-        card.MouseLeftButtonDown += (_, _) => { w.Hide(); link?.Invoke(); };
+        var w = bubble ??= Overlay(card);
+        bool shown = w.IsVisible;
+        card.Opacity = shown ? Motion.Smooth(speechFade.Position) : 0;
+        w.Content = card;
+        card.MouseLeftButtonDown += (_, _) => { DismissSpeech(); link?.Invoke(); };
         bubbleEnd = Time + 5; Anchor(w);
+        speechFade.Start(true, shown ? speechFade.Position : 0);
     }
-    static void CloseOrbit() { var w = orbit; orbit = null; if (w != null) { w.ReleaseMouseCapture(); w.Close(); } }
     static void Interact() { if (ChatEnabled) Connect.Chat(); else Speak(null); }
     static bool lastGrumpy, wakeOnLanding;
     static string Wake()
@@ -341,17 +386,14 @@ internal static partial class Hub
     static void Begin(string key)
     {
         double now = Time;
-        bool changing = leaving != null || action != "" && began + Duration(action) - now > .025;
-        leaving = changing && O.Edge == "" && SystemParameters.ClientAreaAnimation && lastPoseDrawn != null &&
-            now - lastPoseDrawn.clock < .2 ? lastPoseDrawn : null;
-        if (leaving != null) handoffDuration = key is "land" or "lifted" ? .185 : leaving.ReleaseTime;
+        poseGeneration++;
         if (action is "sleepy" or "wake" or "grumpyWake")
         {
             blinkStart = now - 1;
             blinkAt = now + 1.6 + Random.Shared.NextDouble() * 1.5;
         }
         action = key; began = now;
-        if (key != "" && (subscribed || restTimer != null)) StartAnimation();
+        if (subscribed || restTimer != null) StartAnimation();
         if (key == "sleepy") bed = Random.Shared.Next(3) != 0;
         else if (key is not ("wake" or "grumpyWake")) bed = false;
         idleAt = began + Duration(key) + O.Idle * (.8 + .65 * Random.Shared.NextDouble());
@@ -382,12 +424,13 @@ internal static partial class Hub
         if (elapsed == renderedAt || quitting) return;
         renderedAt = elapsed;
         // Let the compositor pace short gestures and running. Bound the
-        // cost of naps, extended drags and full-screen travel separately.
+        // cost of naps and full-screen travel separately. Keep dragging
+        // in phase with the monitor, including at 120 and 144 Hz.
         // Align the next deadline with the clock instead of accumulating
         // dispatcher and drawing costs in every frame.
         double now = elapsed.TotalSeconds;
         if (now + .001 < nextFrame) return;
-        double step = ship != null ? 1d / 60 : Asleep ? 1d / 24 : dragging || action == "" ? 1d / 90 : 0;
+        double step = ship != null ? 1d / 60 : Asleep ? 1d / 24 : action == "" ? 1d / 90 : 0;
         nextFrame = step == 0 ? now : Max(nextFrame + step, now + .003);
         Frame();
     }
@@ -395,7 +438,7 @@ internal static partial class Hub
     {
         double now = Time;
         if (ship != null) { StepFlight(); return; }
-        if (bubble?.IsVisible == true && now >= bubbleEnd) bubble.Hide();
+        if (bubble?.IsVisible == true && now >= bubbleEnd) DismissSpeech();
         bool desktop = pet.IsVisible, home = preview?.IsVisible == true && Main.WindowState != WindowState.Minimized;
         if (!desktop && !home) { StopAnimation(); return; }
         bool tracking = false;
@@ -405,7 +448,7 @@ internal static partial class Hub
             SampleHover(cursor, now);
             var offset = cursor - new Point(pet.Width * .5, pet.Height * .37);
             var unit = offset / Max(95, offset.Length);
-            var desired = (!Testing || subscribed || restTimer != null) && O.Track && O.Pace != 0 && !Sound.Focusing && !dragging && !Asleep ? new Point(unit.X, unit.Y) : new Point();
+            var desired = (!Testing || subscribed || restTimer != null) && O.Track && AnimatedIdle && !Sound.Focusing && pressed == null && !Asleep ? new Point(unit.X, unit.Y) : new Point();
             tracking = (desired - look).LengthSquared > .0003;
             if (tracking) look += (desired - look) * (1 - Exp(-15 * Clamp(now - lastGaze, .001, .18)));
             lastGaze = now;
@@ -431,14 +474,14 @@ internal static partial class Hub
                 blinkAt = began + Duration(action) + .7 + .6 * Random.Shared.NextDouble();
             else { blinkStart = now; blinkAt = now + 2.9 + Random.Shared.NextDouble() * 3.9; }
         }
-        var blink = O.Pace != 0 && action != "wink" ? Motion.Blink(now - blinkStart) : 0;
+        var blink = AnimatedIdle && action != "wink" ? Motion.Blink(now - blinkStart) : 0;
         // Skip expensive redraws only for an idle, unchanged portrait. Never
         // leave an eyelid or the final frame of an action frozen on screen.
         if (subscribed || restTimer?.IsEnabled == true)
         {
             // Breathing and cursor sampling don't keep the compositor awake
             // at the monitor refresh rate. Resume before the next blink.
-            if (action != "" || leaving != null || tracking || blink > 0 || now >= blinkAt - .09)
+            if (action != "" || handoff.Settling || tracking || blink > 0 || now >= blinkAt - .09)
                 StartAnimation();
             else if (subscribed)
             {
@@ -446,23 +489,18 @@ internal static partial class Hub
                 restTimer ??= Every(33, Frame); restTimer.Start();
             }
         }
-        if ((subscribed || restTimer?.IsEnabled == true) && action == "" && leaving == null && !tracking && blink == 0 && !wasBlinking && lastPose >= began &&
+        if ((subscribed || restTimer?.IsEnabled == true) && action == "" && !handoff.Settling && !tracking && blink == 0 && !wasBlinking && lastPose >= began &&
             now - lastPose < (O.Pace == 0 || !O.Breathing ? .25 : .065)) return;
         wasBlinking = blink > 0; lastPose = now;
+        PaintEdge(now);
         double duration = Duration(action), phase = Clamp((now - began) / duration, 0, 1);
-        double breath = O.Breathing && O.Pace != 0 ? 6.5 + 6.5 * Sin(now * 1.8) : 0;
-        var pose = new Motion(action, phase, duration, now, look, blink, breath, bed, patSide, grip, trail);
-        if (action == "lifted" && wakeOnLanding || action == "land" && next.TryPeek(out var after) && after is "wake" or "grumpyWake")
-        {
-            var rest = new Motion("sleepy", 2.6 / 37.4, 37.4, now, look, 0, breath, false, patSide, grip, trail);
-            rest.left = pose.left; rest.right = pose.right; rest.hipsY += pose.hipsY; pose = rest;
-        }
-        if (leaving != null)
-        {
-            if (now - began < handoffDuration) pose.Blend(leaving, 1 - Motion.Smooth((now - began) / handoffDuration));
-            else leaving = null;
-        }
-        lastPoseDrawn = pose;
+        var carry = action is "lifted" or "land" && AnimatedIdle ? swing?.Sample(now) ?? default : default;
+        if (swing != null && (!swing.Active || action is not ("lifted" or "land"))) swing = null;
+        bool sleeping = action == "lifted" && wakeOnLanding || action == "land" && next.TryPeek(out var after) && after is "wake" or "grumpyWake";
+        var input = new PoseSample(action, phase, duration, now, look, blink, heldBreath ?? Breath(now), bed, patSide, carry, sleeping);
+        // The desktop alone uses the edge crop. The full-size dashboard
+        // preview continues to blend joints when the desktop is tucked.
+        var pose = handoff.Sample(input, poseGeneration, SystemParameters.ClientAreaAnimation);
         pose.music = Max(pose.music, AccessoryArt.AudioMix(Sound.Playing, pose.clock));
         void Display(Portrait p) { p.Action = action; p.PatSide = patSide; p.Phase = phase; p.Pose = pose; p.InvalidateVisual(); }
         if (desktop) Display(actor);

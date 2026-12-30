@@ -8,6 +8,16 @@ using static Darling.Ui;
 
 namespace Darling;
 
+internal sealed record WorkspaceFrame(string Display, double X, double Y, double Width, double Height)
+{
+    public Rect Fit(Rect area, double minWidth, double minHeight)
+    {
+        double w = Math.Clamp(Width, Math.Min(minWidth, area.Width), area.Width);
+        double h = Math.Clamp(Height, Math.Min(minHeight, area.Height), area.Height);
+        return new Rect(area.X + Math.Clamp(X, 0, area.Width - w), area.Y + Math.Clamp(Y, 0, area.Height - h), w, h);
+    }
+}
+
 internal sealed class Options
 {
     public int Height { get; set; } = 242;
@@ -16,8 +26,10 @@ internal sealed class Options
     public double? Top { get; set; }
     public string Edge { get; set; } = "";
     public string? Monitor { get; set; }
+    public WorkspaceFrame? Workspace { get; set; }
     public bool Topmost { get; set; } = true;
     public bool Tray { get; set; }
+    public bool MinimizeToTray { get; set; } = true;
     public bool FullScreen { get; set; } = true;
     public bool Frozen { get; set; }
     public bool Snap { get; set; } = true;
@@ -59,7 +71,7 @@ internal static class Program
         {
             RegisterAppearance(app.Resources);
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Darling;component/Theme.xaml", UriKind.Relative) });
-            RegisterChrome();
+            Hub.UseSystemCaptions();
             if (live) return Hub.DesktopTest();
             if (smoke) return Hub.Smoke();
             if (test) return Hub.Verify(args.Contains("--render"));
@@ -72,7 +84,7 @@ internal static class Program
                 MessageBox.Show("操作未能完成。" + Environment.NewLine + e.Exception.Message, "02 · Darling", MessageBoxButton.OK, MessageBoxImage.Warning);
             };
             Hub.Start(args.Contains("--background"));
-            var wait = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => app.Dispatcher.BeginInvoke(() => Hub.Go("我的 02")), null, -1, false);
+            var wait = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => app.Dispatcher.BeginInvoke(Hub.Reopen), null, -1, false);
             var result = app.Run();
             wait.Unregister(null);
             return result;
@@ -105,46 +117,64 @@ internal static partial class Hub
         saveDelay?.Stop();
         saveDelay = Every(350, () => { saveDelay?.Stop(); Save("desktop.json", O); });
     }
+    static WindowState restoreState = WindowState.Normal;
     static void SetTray()
     {
-        if (Testing) return;
+        bool show = O.Tray || O.MinimizeToTray && Main.WindowState == WindowState.Minimized;
+        if (!show && tray == null) return;
         if (tray == null)
         {
-            tray = new Forms.NotifyIcon { Text = "02 · Darling", Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) };
-            tray.DoubleClick += (_, _) => Go("我的 02");
+            tray = new Forms.NotifyIcon
+            {
+                Text = Testing ? "02 · Darling (QA)" : "02 · Darling",
+                Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Application
+            };
+            tray.MouseDoubleClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) RestoreWorkspace(); };
             var menu = new Forms.ContextMenuStrip();
+            Forms.ToolStripItem Add(string title, Action click) => menu.Items.Add(title, null, (_, _) => Main.Dispatcher.BeginInvoke(click));
+            Add("打开工作台", RestoreWorkspace);
+            Add("我的 02", () => Go("我的 02"));
+            var resume = Add("结束演示隐藏", () => Present(false));
+            var togglePet = Add("隐藏 02", () => Visible(!visible));
+            var recover = Add("找回桌宠并恢复交互", FindPet);
+            var sticky = Add("新建桌面便签", Planner.Sticky);
+            var cargo = Add("暂存舱", Cargo.Show);
+            var chat = Add("和 02 聊天", Connect.Chat);
+            var stop = Add("停止所有声音", Sound.Stop);
+            Add("设置", () => Go("设置"));
+            Add("退出 02 · Darling", Quit);
             menu.Opening += (_, _) =>
             {
-                menu.Items.Clear();
-                void Add(string title, Action click) => menu.Items.Add(title, null, (_, _) => Main.Dispatcher.BeginInvoke(click));
-                Add("打开工作台", () => Go("我的 02"));
-                if (Presenting) Add("结束演示隐藏", () => Present(false));
-                else
-                {
-                    Add(visible ? "隐藏 02" : "召回 02", () => Visible(!visible));
-                    Add("新建桌面便签", Planner.Sticky);
-                    Add("暂存舱", Cargo.Show);
-                    if (ChatEnabled) Add("和 02 聊天", Connect.Chat);
-                    if (Sound.Playing) Add("停止所有声音", Sound.Stop);
-                }
-                Add("设置", () => Go("设置"));
-                Add("退出 02 · Darling", Quit);
+                resume.Available = Presenting;
+                togglePet.Text = visible ? "隐藏 02" : "召回 02";
+                togglePet.Available = recover.Available = sticky.Available = cargo.Available = !Presenting;
+                chat.Available = !Presenting && ChatEnabled;
+                stop.Available = !Presenting && Sound.Playing;
             };
             tray.ContextMenuStrip = menu;
         }
-        tray.Visible = O.Tray;
+        tray.Visible = show;
+    }
+    static void WorkspaceStateChanged(object? sender, EventArgs args)
+    {
+        if (quitting) return;
+        if (Main.WindowState != WindowState.Minimized) restoreState = Main.WindowState;
+        SetTray();
+        // Let Windows finish processing WM_SIZE before removing the taskbar button.
+        if (O.MinimizeToTray && Main.WindowState == WindowState.Minimized)
+            Main.Dispatcher.BeginInvoke(() =>
+            {
+                if (!quitting && Main.WindowState == WindowState.Minimized && tray?.Visible == true) Main.Hide();
+            });
     }
     static void CreateMain()
     {
-        var area = SystemParameters.WorkArea;
         Main = new Window
         {
             Title = "02 · Darling",
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
-            Width = Math.Min(942, area.Width),
-            Height = Math.Min(654, area.Height),
-            MinWidth = Math.Min(850, area.Width),
-            MinHeight = Math.Min(601, area.Height)
+            Width = 942,
+            Height = 618
         };
         Application.Current.MainWindow = Main;
         var brand = Text("Darling", 24, Ink, true);
@@ -186,23 +216,63 @@ internal static partial class Hub
         DockPanel.SetDock(rail, Dock.Left);
         root.Children.Add(rail); root.Children.Add(pageHost); pageHost.ClipToBounds = true;
         Main.Content = root;
+        Main.StateChanged += WorkspaceStateChanged;
         Main.Closing += (_, e) => { if (!quitting) { e.Cancel = true; Main.Hide(); } };
         Main.PreviewKeyDown += (_, e) =>
         {
-            var m = Keyboard.Modifiers;
-            Action? click = (m, e.Key) switch
-            {
-                (ModifierKeys.Control, Key.J) => Cargo.Show,
-                (ModifierKeys.Shift | ModifierKeys.Control, Key.N) => Planner.Sticky,
-                (ModifierKeys.Control, Key.OemComma) => () => Go("设置"),
-                (ModifierKeys.Control, Key.W) => Main.Hide,
-                (ModifierKeys.Control, Key.Q) => Quit,
-                _ => null
-            };
-            if (click != null) { e.Handled = true; if (Presenting && e.Key is Key.J or Key.N) Present(false); click(); }
+            if (WorkspaceKey(Keyboard.Modifiers, e.Key)) e.Handled = true;
         };
         var handle = new WindowInteropHelper(Main).EnsureHandle();
+        SizeWorkspace(handle);
+        RestoreFrame(O.Workspace);
+        Main.LocationChanged += (_, _) => RememberFrame();
+        Main.SizeChanged += (_, _) => RememberFrame();
         HwndSource.FromHwnd(handle)?.AddHook(HotKey);
+    }
+    // Keep the ordinary workspace independent of the always-on-top pet.
+    // Store monitor-relative logical coordinates, never a minimized or
+    // maximized rectangle. Clamp on restore after changing monitors or DPI.
+    static void RememberFrame()
+    {
+        if (quitting || !Main.IsLoaded || !Main.IsVisible || Main.WindowState != WindowState.Normal) return;
+        var handle = new WindowInteropHelper(Main).Handle;
+        if (handle == 0 || IsZoomed(handle) || IsIconic(handle)) return;
+        var screen = Forms.Screen.FromHandle(handle);
+        var area = Work(screen);
+        if (!double.IsFinite(Main.Left + Main.Top) || Main.ActualWidth < 1 || Main.ActualHeight < 1 ||
+            !area.IntersectsWith(new Rect(Main.Left, Main.Top, Main.ActualWidth, Main.ActualHeight))) return;
+        var frame = new WorkspaceFrame(screen.DeviceName, Main.Left - area.Left, Main.Top - area.Top, Main.ActualWidth, Main.ActualHeight);
+        if (O.Workspace == frame) return;
+        O.Workspace = frame;
+        SaveOptions();
+    }
+    static void RestoreFrame(WorkspaceFrame? saved)
+    {
+        if (saved == null || !double.IsFinite(saved.X + saved.Y + saved.Width + saved.Height) ||
+            saved.Width <= 0 || saved.Height <= 0) return;
+        var screen = Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName == saved.Display) ?? Forms.Screen.PrimaryScreen!;
+        var area = Work(screen);
+        var r = saved.Fit(area, Main.MinWidth, Main.MinHeight);
+        Main.WindowStartupLocation = WindowStartupLocation.Manual;
+        Main.MinWidth = Math.Min(Main.MinWidth, area.Width);
+        Main.MinHeight = Math.Min(Main.MinHeight, area.Height);
+        Main.Left = r.Left; Main.Top = r.Top; Main.Width = r.Width; Main.Height = r.Height;
+    }
+    static bool WorkspaceKey(ModifierKeys m, Key key)
+    {
+        Action? click = (m, key) switch
+        {
+            (ModifierKeys.Control, Key.J) => Cargo.Show,
+            (ModifierKeys.Shift | ModifierKeys.Control, Key.N) => Planner.Sticky,
+            (ModifierKeys.Control, Key.OemComma) => () => Go("设置"),
+            (ModifierKeys.Control, Key.W) => Main.Hide,
+            (ModifierKeys.Control, Key.Q) => Quit,
+            _ => null
+        };
+        if (click == null) return false;
+        if (Presenting && key is Key.J or Key.N) Present(false);
+        click();
+        return true;
     }
     static Border Rule(double x = 0, double y = 0) => new() { Height = 1, Margin = new Thickness(x, y, x, y), Background = Tone("#21000000", "#29FFFFFF") };
     internal static Button SoundAnchor(bool focus) => focus ? focusButton : soundButton;
@@ -244,11 +314,23 @@ internal static partial class Hub
     public static void Go(string page)
     {
         if (quitting) return;
-        CloseOrbit();
         Navigate(page);
+        RestoreWorkspace();
+    }
+    internal static void Reopen()
+    {
+        if (pageHost.Child == null || !visible || pass || Presenting) Go("我的 02");
+        else RestoreWorkspace();
+    }
+    static void RestoreWorkspace()
+    {
+        if (quitting) return;
+        CloseOrbit();
+        if (pageHost.Child == null) Navigate(current);
         if (!Main.IsVisible) Main.Show();
+        if (Main.WindowState == WindowState.Minimized) Main.WindowState = restoreState;
         if (!Testing) StartAnimation();
-        if (Main.WindowState == WindowState.Minimized) Main.WindowState = WindowState.Normal;
+        SetTray();
         if (!Testing) { FollowDesktop(Main, true); Main.Activate(); }
     }
     public static void Start(bool background)
@@ -295,7 +377,7 @@ internal static partial class Hub
     static void Present(bool hidden)
     {
         Presenting = hidden;
-        if (hidden) { EndFlight(); Sound.Stop(); Sound.CloseTools(); CloseOrbit(); bubble?.Hide(); }
+        if (hidden) { EndFlight(); Sound.Stop(); Sound.CloseTools(); ForceCloseOrbit(); DismissSpeech(false); }
         Connect.SetHidden(hidden); Planner.SetHidden(hidden); Cargo.SetHidden(hidden);
         resumeButton.Visibility = hidden ? Visibility.Visible : Visibility.Collapsed;
         SyncPet(); Navigate(current);
@@ -304,9 +386,10 @@ internal static partial class Hub
     static void Finish()
     {
         if (finished) return;
+        ForceCloseOrbit();
         Save("desktop.json", O); Planner.Shutdown();
         StopAnimation(); levelTimer?.Stop(); pulse?.Stop(); saveDelay?.Stop();
-        Unregister(); tray?.Dispose(); Sound.Stop();
+        Unregister(); tray?.ContextMenuStrip?.Dispose(); tray?.Dispose(); Sound.Stop();
         Connect.Shutdown();
         finished = true;
     }

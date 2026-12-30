@@ -1,0 +1,106 @@
+Foreground switches confirmed by OS: 4/4 · DPI 144
+PASS HWND · overlapping window, minimize/restore × 3, pin toggle, native demotion recovery, live hit test
+Painted 529 frames · 118.8 fps · median 8.4 ms · p95 9.3 ms · max 33.9 ms · >50ms 0 · tier 2
+PASS live animation
+PASS turn · 89 frames · p95 20.8 ms · max 25.8 ms
+PASS desktop carry · lock / drag / stop / reverse / release · angle 9.75 / -3.03 / -8.52 / 0 deg
+PASS speech opening · 38 samples · median 4.3 ms · p95 10.8 ms · max 12.7 ms
+PASS speech closing · 27 samples · median 4.1 ms · p95 12.7 ms · max 19.8 ms
+PASS speech · interrupted open, close and reopen
+PASS orbit opening · 20 samples · median 8.6 ms · p95 20.3 ms · max 20.3 ms
+PASS orbit closing · 17 samples · median 8.3 ms · p95 12.8 ms · max 12.8 ms
+PASS orbit · interrupted open, close and reopen
+PASS hover · threshold / no repeat / revoke / presentation while closing orbit
+  work first open first drawing after 65.5 ms · 1% change 126.3 ms · fixed surface 405×372
+PASS work first open · 37 samples · median 9.5 ms · p95 17.8 ms · max 18.4 ms
+  work fold first drawing after 11.0 ms · 1% change 32.6 ms · fixed surface 405×372
+PASS work fold · 58 samples · median 4.2 ms · p95 9.4 ms · max 12.6 ms
+  work reopen first drawing after 10.4 ms · 1% change 45.4 ms · fixed surface 405×372
+PASS work reopen · 64 samples · median 4.3 ms · p95 9.6 ms · max 13.6 ms
+  work close first drawing after 10.8 ms · 1% change 29.4 ms · fixed surface 405×372
+PASS work close · 57 samples · median 4.3 ms · p95 8.2 ms · max 12.2 ms
+PASS work refresh · live status polling while opening and closing / reordered rows / latest data at handoff
+  work prepared open first drawing after 15.5 ms · 1% change 50.0 ms · fixed surface 406×308
+PASS work prepared open · 59 samples · median 4.9 ms · p95 12.0 ms · max 14.1 ms
+  work prepared close first drawing after 10.9 ms · 1% change 31.0 ms · fixed surface 406×308
+PASS work prepared close · 49 samples · median 5.0 ms · p95 11.0 ms · max 15.8 ms
+PASS work content · revoke / expired row during open / move while folding / no remaining job
+PASS work bubble · both reversals, click-through overlay and immediate presentation hide
+PASS desktop clicks · single / double / same draft / Ctrl+Shift+N / Ctrl+, / Ctrl+W / Ctrl+J
+PASS joints · 625 ordered pairs including repeats, stop and replay · 8 fading effects · brake · 601 contact samples
+PASS carry · 54 traces, 30/60/120 Hz, fixed grip, mass lag, rebound, damping and screen Y
+PASS carry pixels · 1260 clear alpha borders and fixed grips · 120/242/520 · 1x/2x
+PASS desktop · 18 routines, 7 reactions, 4 edges, 319 lines
+PASS run · 174 contacts, 58 rendered soles, rows 262…262, toe 56.00…56.80 source px ahead, 268 frames at 60 Hz
+PASS runLeft · 174 contacts, 58 rendered soles, rows 262…262, toe 55.60…56.80 source px ahead, 268 frames at 60 Hz
+PASS legs · 192 interruption frames across 8 actions
+PASS legs · 398 hop, cheer, landing and tiptoe frames at 60 Hz
+PASS companion · consent, deduplication, undo, retention and clearing
+PASS sound · 12 stereo WAVs, timer pause / reload / expiration
+PASS Planner · sticky updates after calendar save / postpone / complete / detach
+PASS Planner · task search / important and completed filters / promote checked step / wish removal and reorder undo
+PASS Calendar · 2016 monthly layouts / adjacent date / markers / expanded week / 24 timeline actions
+PASS Calendar · WPF record-only / correct elapsed lead and URL / linked all-day change / agenda completion
+PASS Planner · sticky spelling / wish editor / paged dates / precision / mute-restore / stale bulk action
+PASS calendar / notes / tasks / wishes / DST / recovery
+PASS Chat · WPF send / retry / one-use attachment / in-memory HTTP status, size and cancellation
+PASS Connections · project filters / hide names / job reminder / offline draft preview to verified calendar write
+PASS recent · anonymous diary / yesterday / visible completed jobs / source consent / eight lines / WPF opt-in and freeze
+PASS Connections · M08 stale turns / concurrent questions / mixed approval / expiry / draft boundaries
+PASS synthetic jobs / CLI / model requests / private context / schedule draft
+OCR languages: en-US, zh-Hans-CN
+PASS Cargo Windows OCR · WELCOME
+PASS Cargo · marquee expansion and contraction / Ctrl+Shift / stale editor / image-only PDF / Unicode lists
+PASS Cargo · copies / reorder / protected undo / 12 exports / Codex preview / task parser
+PASS palette and switches · light
+PASS edges · 36 traces, three sizes and rates, slide / pull / reverse / settle
+PASS edge windows · four actual dock and pull handlers, preview / final bounds / saved positions
+PASS orbit · 3 blockers / 4 edges × 3 scales / deliberate drag / keyboard / reopen / forced dismissal
+PASS speech · 1620 placements / three blockers / four tail directions / resize / find / pointer pass and linked actions
+PASS mouse messages · 6 sizes × 2 directions / 4 edges / both sleep poses / preview / drag / one-way / body / pass / queue
+PASS focus and sound controls · 3 presets / custom 1–240 / pause, resume, expiry and repeat / 12 scenes / 8 sleep settings / silent two-channel levels, stop and fade
+PASS gallery controls · 7 navigation buttons / play and stop 18 / favorites and empty filter / full queue / 3 idle modes / gaze / breath / resize
+PASS controls · modes / nickname / 4 personalities / 3 frequencies / hover / privacy / 4 retention periods / orbit / positioning / pinch / diagnostic log / pass-through and recall / presentation
+PASS production windows · 7 tabs, presentation, recall, size, cargo to task
+PASS 02 · Darling for Windows 0.1.0 (43)
+PASS native caption · WS_OVERLAPPEDWINDOW / borderless pet / client 942 × 618
+PASS workspace placement · size and position round trip / small monitor / negative origin / clamping
+PASS tray · both switches × four combinations / temporary icon / preserve page and maximization / reopen / direct navigation
+PASS shuttle · 5 interrupted poses / 4 edge reveals / open palm / 4 double reversals / click-through / return and landing
+PASS cargo gestures · open / debounce / close
+PASS Windows lifecycle · background / reopen / linked drops / timers / top edge / save / clean exit
+PASS joints · 625 ordered pairs including repeats, stop and replay · 8 fading effects · brake · 601 contact samples
+PASS carry · 54 traces, 30/60/120 Hz, fixed grip, mass lag, rebound, damping and screen Y
+PASS desktop · 18 routines, 7 reactions, 4 edges, 319 lines
+PASS run · 174 contacts, 58 rendered soles, rows 262…262, toe 56.00…56.80 source px ahead, 268 frames at 60 Hz
+PASS runLeft · 174 contacts, 58 rendered soles, rows 262…262, toe 55.60…56.80 source px ahead, 268 frames at 60 Hz
+PASS legs · 192 interruption frames across 8 actions
+PASS legs · 398 hop, cheer, landing and tiptoe frames at 60 Hz
+PASS companion · consent, deduplication, undo, retention and clearing
+PASS sound · 12 stereo WAVs, timer pause / reload / expiration
+PASS Planner · sticky updates after calendar save / postpone / complete / detach
+PASS Planner · task search / important and completed filters / promote checked step / wish removal and reorder undo
+PASS Calendar · 2016 monthly layouts / adjacent date / markers / expanded week / 24 timeline actions
+PASS Calendar · WPF record-only / correct elapsed lead and URL / linked all-day change / agenda completion
+PASS Planner · sticky spelling / wish editor / paged dates / precision / mute-restore / stale bulk action
+PASS calendar / notes / tasks / wishes / DST / recovery
+PASS Chat · WPF send / retry / one-use attachment / in-memory HTTP status, size and cancellation
+PASS Connections · project filters / hide names / job reminder / offline draft preview to verified calendar write
+PASS recent · anonymous diary / yesterday / visible completed jobs / source consent / eight lines / WPF opt-in and freeze
+PASS Connections · M08 stale turns / concurrent questions / mixed approval / expiry / draft boundaries
+PASS synthetic jobs / CLI / model requests / private context / schedule draft
+OCR languages: en-US, zh-Hans-CN
+PASS Cargo Windows OCR · WELCOME
+PASS Cargo · marquee expansion and contraction / Ctrl+Shift / stale editor / image-only PDF / Unicode lists
+PASS Cargo · copies / reorder / protected undo / 12 exports / Codex preview / task parser
+PASS palette and switches · dark
+PASS edges · 36 traces, three sizes and rates, slide / pull / reverse / settle
+PASS edge windows · four actual dock and pull handlers, preview / final bounds / saved positions
+PASS orbit · 3 blockers / 4 edges × 3 scales / deliberate drag / keyboard / reopen / forced dismissal
+PASS speech · 1620 placements / three blockers / four tail directions / resize / find / pointer pass and linked actions
+PASS mouse messages · 6 sizes × 2 directions / 4 edges / both sleep poses / preview / drag / one-way / body / pass / queue
+PASS focus and sound controls · 3 presets / custom 1–240 / pause, resume, expiry and repeat / 12 scenes / 8 sleep settings / silent two-channel levels, stop and fade
+PASS gallery controls · 7 navigation buttons / play and stop 18 / favorites and empty filter / full queue / 3 idle modes / gaze / breath / resize
+PASS controls · modes / nickname / 4 personalities / 3 frequencies / hover / privacy / 4 retention periods / orbit / positioning / pinch / diagnostic log / pass-through and recall / presentation
+PASS production windows · 7 tabs, presentation, recall, size, cargo to task
+PASS 02 · Darling for Windows 0.1.0 (43)

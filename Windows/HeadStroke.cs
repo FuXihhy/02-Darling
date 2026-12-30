@@ -82,14 +82,15 @@ internal static partial class Hub
         }
         if (!stroke.Move(pos.X, Time, surface.StrokeDistance)) return;
         InterruptPointer(); ignoreUntil = Time + 1.5;
-        bubble?.Hide(); canHover = Time + 5;
+        DismissSpeech(); canHover = Time + 5;
         lastVisit = Time; visitCount = Max(visitCount, 2);
         Play("pat", false, q.X);
         if (O.Mode != 0 && O.Hover && !Sound.Focusing && action == "pat") Speak("petting", false);
     }
-    static void SampleHover(Point point, double now)
+    static void SampleHover(Point point, double now) => SampleHover(point, now, actor.IsMouseOver);
+    static void SampleHover(Point point, double now, bool over)
     {
-        if (!CanStroke || !actor.IsMouseOver || !O.Hover || playlist || action is "sleepy" or "wake" or "grumpyWake" or "run" or "runLeft" ||
+        if (!CanStroke || !over || !O.Hover || playlist || action is "sleepy" or "wake" or "grumpyWake" or "run" or "runLeft" ||
             Mouse.LeftButton == MouseButtonState.Pressed || Mouse.RightButton == MouseButtonState.Pressed || !actor.OnHead(point, out _))
         {
             hoverOrigin = null; greeted = false; return;

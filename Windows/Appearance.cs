@@ -32,8 +32,6 @@ internal static partial class Ui
         resources["Ui.Ink"] = Ink;
         resources["Ui.Paper"] = Paper;
         resources["Ui.Surface"] = Surface;
-        resources["Ui.TitleBar"] = Tone("#F5F4F3", "#29262E");
-        resources["Ui.TitleText"] = Tone("#424143", "#E2DFE7");
         resources["Ui.ButtonFace"] = Tone("#ECEBEA", "#403D45");
         resources["Ui.Rim"] = Tone("#25000000", "#31FFFFFF");
         resources["Ui.Divider"] = Tone("#21000000", "#29FFFFFF");

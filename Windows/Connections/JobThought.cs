@@ -18,8 +18,8 @@ internal static partial class Connect
         bool peek = side || pet.Width > pet.Height;
         var eyes = new Rect(pet.Left + .15 * pet.Width, pet.Top + pet.Height * (peek ? .14 : .20),
             .70 * pet.Width, pet.Height * (peek ? .77 : .26));
-        var work = includeWork && floatWindow is { ActualHeight: > 0 } && double.IsFinite(floatWindow.Left + floatWindow.Top)
-            ? new Rect(floatWindow.Left, floatWindow.Top, floatWindow.ActualWidth, floatWindow.ActualHeight) : Rect.Empty;
+        var work = includeWork && floatWindow != null && CardHeight(floatWindow) > 0 && double.IsFinite(floatWindow.Left + floatWindow.Top)
+            ? new Rect(floatWindow.Left, floatWindow.Top, floatWindow.Width, CardHeight(floatWindow)) : Rect.Empty;
         Rect Fit(double x, double y) => new(
             Math.Clamp(Math.Round(x), screen.Left, Math.Max(screen.Left, screen.Right - 64)),
             Math.Clamp(Math.Round(y), screen.Top, Math.Max(screen.Top, screen.Bottom - 49)), 64, 49);

@@ -8,9 +8,9 @@ internal sealed partial class Portrait
 {
     private static void Expression(DrawingContext g, Motion m, string action)
     {
-        if (m.lids > 0 || m.frown > 0 || m.look.X != 0 || m.look.Y != 0)
+        if (m.lids > 0 || m.otherLid > 0 || m.frown > 0 || m.look.X != 0 || m.look.Y != 0)
         {
-            var other = action == "wink" ? 0 : m.lids;
+            var other = m.otherLid;
             var happy = Max(m.cheeks * (1 - m.frown), Abs(5 * (m.lids - other)));
             var tight = Min(1, Max(happy, m.yawn));
             Features.Eye(g, true, m, m.lids, tight);

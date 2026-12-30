@@ -1,6 +1,5 @@
 using System.Windows.Automation;
 using System.Windows.Controls.Primitives;
-using System.Windows.Input;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 
@@ -68,14 +67,6 @@ internal static partial class Ui
         }
         Select(selected);
         return new Border { Background = Tone("#EAE9E8", "#39373D"), CornerRadius = new CornerRadius(6), Padding = new Thickness(2), Child = pane, VerticalAlignment = VerticalAlignment.Center };
-    }
-    public static void RegisterChrome()
-    {
-        void Register(RoutedCommand command, Action<Window> run) =>
-            CommandManager.RegisterClassCommandBinding(typeof(Window), new CommandBinding(command, (s, e) => { run((Window)s); e.Handled = true; }));
-        Register(SystemCommands.CloseWindowCommand, w => w.Close());
-        Register(SystemCommands.MinimizeWindowCommand, w => w.WindowState = WindowState.Minimized);
-        Register(SystemCommands.MaximizeWindowCommand, w => w.WindowState = w.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
     }
     // Normalized 24-point vector paths. Icons keep the same stroke at any screen scale.
     public static FrameworkElement Icon(string key, double size = 16, Brush? color = null)

@@ -76,7 +76,7 @@ internal static partial class Connect
     const string FileName = "connections-v1.json";
     static bool stopped, hidden, blocked;
     internal static readonly int[] Minutes = [0, 1, 5, 15, 30];
-    public static string? CodexPath => ChatCLI.Executable("codex", prefs.Profile(Provider.Codex).Tool);
+    public static string? CodexPath => Hub.Testing ? null : ChatCLI.Executable("codex", prefs.Profile(Provider.Codex).Tool);
     public static bool DraftEnabled => prefs.Draft;
 
     static void Save()
@@ -102,6 +102,7 @@ internal static partial class Connect
     public static void Shutdown()
     {
         stopped = true;
+        FlushFoldPreference();
         foreach (var source in sources) source.Stop();
         EndFold();
         floatWindow?.Close();
@@ -169,8 +170,9 @@ internal static partial class Connect
             Error = null;
             next = now.AddSeconds(3);
             Refresh();
-            if (prefs.Names && Hub.ShareWork)
-                foreach (var job in items.Where(j => !j.Estimated && j.Start != null && (j.Active || j.Waiting > 0)))
+            if (prefs.Names && Hub.ShareWork && !Hub.Presenting)
+                foreach (var job in items.Where(j => !j.Estimated && !j.IncompleteName && j.State != JobState.状态未知 &&
+                    j.Start != null && (j.Active || j.Waiting > 0)))
                     Hub.ObserveJob(Name, job.Project, job.Start!.Value.ToLocalTime());
             if (change != null) Hub.JobChanged(change);
         }
@@ -240,12 +242,22 @@ internal static partial class Connect
         }
         ShowFloat();
     }
+    static bool foldPreferencePending;
+    static void FlushFoldPreference()
+    {
+        if (!foldPreferencePending) return;
+        foldPreferencePending = false;
+        Save();
+    }
     public static void ToggleFloat()
     {
         prefs.Collapsed = !prefs.Collapsed;
-        Save();
+        // Save includes a durable disk flush. Coalesce reversals and only
+        // commit the final preference once the transition is off screen.
+        foldPreferencePending = true;
         if (TryFold()) return;
         ShowFloat();
+        FlushFoldPreference();
     }
     public static string? Badge
     {

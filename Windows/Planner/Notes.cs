@@ -14,6 +14,13 @@ internal static partial class Planner
     private static int scope;
     private static (int Scope, string Query, Note? Note)? previousSearch;
     private static readonly List<(Note Note, int Index, Entry? Event, Guid? TaskId)> removed = [];
+    private static void RefreshLinkedNote(Entry entry)
+    {
+        if (entry.NoteId is not Guid id) return;
+        foreach (var editor in editors.Values.ToArray())
+            if (editor.Note.Id == id) editor.Sync();
+        refreshNotes?.Invoke();
+    }
 
     public static FrameworkElement Settings()
     {
@@ -507,6 +514,8 @@ internal static partial class Planner
         {
             if (previousSearch is not { } old) return;
             (scope, noteQuery, selectedNote) = old;
+            if (selectedNote == null || !book.Notes.Contains(selectedNote) || !ShowNote(selectedNote))
+                selectedNote = book.Notes.FirstOrDefault(ShowNote);
             previousSearch = null;
             Hub.Go("备忘录");
         });
@@ -520,7 +529,12 @@ internal static partial class Planner
             previousSearch = null;
             Hub.Go("备忘录");
         }
-        void CancelDraft() { selectedNote = beforeDraft; beforeDraft = null; Refresh(); }
+        void CancelDraft()
+        {
+            selectedNote = beforeDraft != null && book.Notes.Contains(beforeDraft) ? beforeDraft : book.Notes.FirstOrDefault(ShowNote);
+            beforeDraft = null;
+            Refresh();
+        }
         void UpdatePicker() => segments.Child = Ui.Segments(["全部", "收藏", "已固定"], scope, i => { scope = i; Find(); });
         void Refresh(bool focus = false)
         {
@@ -629,7 +643,7 @@ internal static partial class Planner
         var page = Page("备忘录", Ui.Row(sticky, Space(create, 7)), Dock(paper, left: Space(sidebar, 0, 0, 16)), badge: Ui.Row(count, Space(back, 8), undo));
         page.PreviewKeyDown += (_, e) =>
         {
-            if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt) && e.Key == Key.Z) UndoNote();
+            if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt) && (e.Key == Key.System ? e.SystemKey : e.Key) == Key.Z) UndoNote();
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F) { input.Focus(); input.SelectAll(); }
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.N) NewNote();
             else return;

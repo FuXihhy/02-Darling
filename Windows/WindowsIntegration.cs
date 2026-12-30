@@ -20,6 +20,36 @@ internal static partial class Hub
     [DllImport("user32.dll")] static extern nint MonitorFromPoint(System.Drawing.Point p, uint flags);
     [DllImport("shcore.dll")] static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int L, T, R, B; }
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint handle);
+    [DllImport("user32.dll")] static extern bool AdjustWindowRectExForDpi(ref NativeRect rect, int style, bool menu, int extendedStyle, uint dpi);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
+    internal static void UseSystemCaptions()
+    {
+        if (!Dark || SystemParameters.HighContrast) return;
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
+        {
+            if (sender is Window { WindowStyle: WindowStyle.SingleBorderWindow } window)
+            {
+                int dark = 1;
+                // DWMWA_USE_IMMERSIVE_DARK_MODE. Unsupported builds retain their system default.
+                DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref dark, sizeof(int));
+            }
+        }));
+    }
+    static void SizeWorkspace(nint handle)
+    {
+        // The dashboard dimensions describe the client area. Include the system's
+        // actual caption and resize margins at this monitor's pixel density.
+        var dpi = GetDpiForWindow(handle);
+        var frame = new NativeRect();
+        if (dpi == 0 || !AdjustWindowRectExForDpi(ref frame, GetWindowLongW(handle, -16), false, GetWindowLongW(handle, -20), dpi)) return;
+        double dx = (frame.R - frame.L) * 96d / dpi, dy = (frame.B - frame.T) * 96d / dpi;
+        var work = Work(Forms.Screen.FromHandle(handle));
+        Main.MinWidth = Math.Min(850 + dx, work.Width);
+        Main.MinHeight = Math.Min(565 + dy, work.Height);
+        Main.Width = Math.Min(942 + dx, work.Width);
+        Main.Height = Math.Min(618 + dy, work.Height);
+    }
     [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B")]
     interface IDesktops
     {
@@ -31,7 +61,9 @@ internal static partial class Hub
     static bool desktopsUnavailable;
     public static void FollowDesktop(Window window, bool force = false)
     {
-        if (Testing || (!force && !O.Desktops) || desktopsUnavailable) return;
+        // Pointer movement can arrive hundreds of times per second. The
+        // current virtual desktop is rechecked on the next regular tick.
+        if ((!force && (dragging || !O.Desktops)) || Testing || desktopsUnavailable) return;
         var handle = new WindowInteropHelper(window).Handle;
         var active = GetForegroundWindow();
         if (active == 0 || handle == 0 || handle == active) return;
@@ -124,6 +156,7 @@ internal static partial class Hub
         foreach (var screen in Forms.Screen.AllScreens) if (Work(screen).Contains(p)) return screen;
         return Forms.Screen.PrimaryScreen!;
     }
+    internal static double DisplayScale(Rect bounds) => Dpi(ScreenAt(bounds));
     public static Rect WorkArea(Rect bounds) => Work(ScreenAt(bounds));
     static Point PhysicalPointer()
     {

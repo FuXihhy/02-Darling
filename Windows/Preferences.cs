@@ -8,7 +8,7 @@ internal static partial class Hub
     static void UpdatePrivacy(Action change, bool refresh = false)
     {
         change(); SaveOptions(); SweepMemory(); observedSince = DateTime.Now;
-        Connect.PrivacyChanged(); DelayAside(); bubble?.Hide();
+        Connect.PrivacyChanged(); DelayAside(); DismissSpeech(false);
         if (refresh) Navigate("设置");
     }
 
@@ -134,14 +134,15 @@ internal static partial class Hub
         DockPanel.SetDock(interval, Dock.Right); timeRow.Children.Add(interval); timeRow.Children.Add(Text("自然待机动作间隔")); timeRow.Children.Add(idle);
         var recall = Btn("找回桌宠并恢复交互", FindPet); recall.HorizontalAlignment = HorizontalAlignment.Left;
         Section("桌面",
-            Col(Toggle("在系统托盘显示图标", O.Tray, v => { O.Tray = v; SetTray(); }), Hint("关闭后，重新打开 02 · Darling 也能召回 02 或恢复交互。")),
+            Col(Toggle("工作台最小化到系统托盘", O.MinimizeToTray, v => O.MinimizeToTray = v), Hint("双击托盘图标恢复工作台。关闭此项后，最小化的工作台留在任务栏。")),
+            Col(Toggle("始终在系统托盘显示图标", O.Tray, v => { O.Tray = v; SetTray(); }), Hint("关闭后，仅在工作台最小化到托盘时显示图标。关闭工作台后，重新打开应用即可唤回。")),
             Col(orbit, sample),
             Col(Toggle("桌宠置顶", O.Topmost, v => { O.Topmost = v; SyncPet(); }), Hint("只影响 02 和她的气泡。展开的「02の仕事」单独置顶，主窗口与桌面便签保持普通层级。")),
             Col(Toggle("待机呼吸", O.Breathing, v => O.Breathing = v), Hint("自然和安静待机时轻轻起伏。关闭后仍会眨眼和追视。")),
             Toggle("锁定位置", O.Frozen, v => O.Frozen = v), Toggle("靠近屏幕边缘时吸附", O.Snap, v => O.Snap = v),
             Col(Toggle("拖到屏幕边缘时探头", O.Peek, v => { O.Peek = v; if (!v) { O.Edge = ""; Position(false); } }), Hint("按住拖近边缘就会探头，往回拉可直接恢复全身。")),
             Toggle("全屏时隐藏桌宠", O.FullScreen, v => { O.FullScreen = v; SyncPet(); }),
-            Col(Switch("鼠标穿透", pass, v => { pass = v; InterruptPointer(); PassMouse(pet, v); bubble?.Hide(); }), Hint("穿透后，重新打开应用并点「找回桌宠」即可恢复交互。")),
+            Col(Switch("鼠标穿透", pass, v => { pass = v; InterruptPointer(); PassMouse(pet, v); DismissSpeech(false); }), Hint("穿透后，重新打开应用并点「找回桌宠」即可恢复交互。")),
             Toggle("跟随虚拟桌面", O.Desktops, v => O.Desktops = v), timeRow, recall);
         var hot = Choice(shortcuts.Select(s => s == "" ? "关闭" : "Ctrl + Alt + Shift + " + s).ToArray(), Math.Max(0, Array.IndexOf(shortcuts, O.Shortcut)), i => { ChangeShortcut(shortcuts[i]); Redraw(); });
         Section("暂存舱",
@@ -155,7 +156,7 @@ internal static partial class Hub
         Section("连接", Connect.Settings());
         var open = Btn("打开本地数据文件夹", () => Process.Start(new ProcessStartInfo(Root) { UseShellExecute = true })); open.HorizontalAlignment = HorizontalAlignment.Left;
         Section("隐私与显示", Col(Switch("演示隐藏", Presenting, Present), Hint("隐藏桌宠、项目浮窗和桌面便签，暂停声音。可在工作台左下角结束演示隐藏。")), open);
-        var footer = Beside(Text("Darling   /   CODE · 002     ·     0.1.0   预览版    ·    Windows 42", 12, Muted), Btn("退出 02 · Darling", Quit));
+        var footer = Beside(Text("Darling   /   CODE · 002     ·     0.1.0   预览版    ·    Windows 43", 12, Muted), Btn("退出 02 · Darling", Quit));
         footer.Margin = new Thickness(4, 12, 4, 0); body.Children.Add(footer);
         return page;
     }
