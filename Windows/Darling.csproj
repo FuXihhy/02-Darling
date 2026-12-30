@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Darling</AssemblyName>
+    <RootNamespace>Darling</RootNamespace>
+    <Product>02 · Darling</Product>
+    <Version>0.1.0.41</Version>
+    <ApplicationIcon>Darling.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App;Microsoft.WindowsDesktop.App.WPF;Microsoft.WindowsDesktop.App.WindowsForms" RuntimeFrameworkVersion="8.0.34" Condition="'$(SelfContained)' == 'true'" />
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <None Update="Cargo\PdfPig-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="..\Art\Style-Study-01\B-anime.png" Link="Portrait.png" />
+    <EmbeddedResource Include="..\Sources\Desktop\CompanionLines.swift;..\Sources\Desktop\HoverSpeech.swift;..\Sources\Desktop\Rig.swift;..\Sources\Desktop\RigShuttle.swift" LogicalName="%(Filename).swift" />
+  </ItemGroup>
+</Project>

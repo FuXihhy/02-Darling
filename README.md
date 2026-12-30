@@ -1,10 +1,24 @@
 # 02 · Darling
 
-住在 macOS 桌面上的小零二。把她拖到屏幕边上，她会探出头。鼠标来回轻扫头顶，可以摸摸头。停在头顶片刻，她会和你打招呼。双击她就能随手写张桌面便签。
+住在 macOS 和 Windows 桌面上的小零二。把她拖到屏幕边上，她会探出头。鼠标来回轻扫头顶，可以摸摸头。停在头顶片刻，她会和你打招呼。双击她就能随手写张桌面便签。
 
-**[下载 02 · Darling 0.1.0 预览版 · 构建 41](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-41-arm64.dmg)**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
+**0.1.0 预览版 · 构建 41**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
 
-适用于 Apple 芯片 Mac，macOS 14 或更高版本。可独立运行，无需 Codex、Xcode 或模型账号。
+| 平台 | 下载 | 使用说明 |
+| --- | --- | --- |
+| Windows 10（2004 及以上）、Windows 11 · x64 | **[Windows 便携版 ZIP](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-41-win-x64.zip)** | 完整解压后双击 `Darling.exe`。内含 .NET 8，无需另装运行时，预览版未签名。[Windows 使用说明](Windows/README.md) · [移植与验收日志](docs/windows-41.md) |
+| Apple 芯片 Mac · macOS 14 及以上 | **[macOS 版 DMG](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-41-arm64.dmg)** | 打开 DMG，将应用拖到「应用程序」。详见下方安装步骤。 |
+
+两端均可独立运行，无需模型账号。在 Windows 工作台按 Ctrl + J 打开暂存舱，Ctrl + Shift + N 新建桌面便签，Ctrl + Q 退出。在 02 上按 Alt 滚动调大小。两端分别保留本地数据，未启用跨设备数据同步。
+
+<details>
+<summary>查看 Windows 工作台与暂存舱</summary>
+
+![Windows 桌宠与动作图鉴](docs/images/windows-home.png)
+
+![Windows 暂存舱，使用演示资料](docs/images/windows-cargo.png)
+
+</details>
 
 <table>
 <tr>
@@ -41,7 +55,7 @@
 </tr>
 </table>
 
-## 安装与更新
+## 安装与更新 · macOS
 
 1. 已有旧版时，先在工作台按 ⌘Q 正常退出。保留本地数据目录，避免同时运行两个版本。
 2. 打开 DMG，把 **02 · Darling.app** 拖到「应用程序」文件夹，再从那里打开。预览版使用临时签名，未经 Apple 公证，macOS 可能阻止首次打开。也可以按下方步骤从源码构建。
@@ -84,6 +98,8 @@
 
 ## 从源码构建
 
+在 Windows x64 上安装 .NET 8 SDK 后，于仓库根目录用 PowerShell 运行 `./Scripts/verify-windows.ps1` 进行隔离回归检查，运行 `./Scripts/build-windows.ps1` 生成自带运行时的程序。加 `-Package` 可打包 ZIP、解压复验并更新 Windows 校验值。
+
 在 Apple 芯片 Mac 上安装 Xcode 或命令行工具，然后运行
 
 ```sh
@@ -98,6 +114,6 @@ open "build/02 · Darling.app"
 
 ## About
 
-02 · Darling is a standalone macOS desktop companion with a drag-and-drop shelf, to-do list, calendar, sticky notes, ambient sound, optional local work tracking and opt-in model chat. The app interface is in Chinese. This preview is ad-hoc signed and has no Apple notarization.
+02 · Darling is a standalone desktop companion for macOS and Windows with a drag-and-drop shelf, to-do list, calendar, sticky notes, ambient sound, optional local work tracking and opt-in model chat. The app interface is in Chinese. This preview is ad-hoc signed and has no Apple notarization.
 
 本项目是《DARLING in the FRANXX》非官方同人作品，角色美术使用 AI 辅助制作。交互设计参考了 [nailv-desktop](https://yutaizhang2003.github.io/nailv-desktop/)。仓库不附带动画原声。项目与原作权利方、OpenAI、Google 及 DeepSeek 均无隶属或代言关系。

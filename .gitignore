@@ -4,3 +4,6 @@
 /Tests/*/.build.*
 /Tests/*/Previews/
 /Tests/Planner/*.png
+/Windows/bin/
+/Windows/obj/
+/Windows/*.tmp
