@@ -59,6 +59,15 @@ struct CargoIssue: LocalizedError {
         }
     }
     var protectedIDs: (() -> Set<UUID>)?
+    // A task references an item by ID, so editing is safe. A handoff also
+    // references its exact filename and contents until its preview closes.
+    weak var preview:CargoTransfer?
+    private var inUseIDs:Set<UUID> { (protectedIDs?() ?? []).union(preview?.protectedIDs ?? []) }
+    func canEdit(_ ids:Set<UUID>)->Bool {
+        guard let preview,!preview.protectedIDs.isDisjoint(with:ids) else {return true}
+        message="「交给 Codex」正在使用所选资料。请先关闭任务预览，或从预览中移除资料。"
+        return false
+    }
     var canUndoRemove: Bool { !removed.isEmpty }
 
     init(directory: URL) {
@@ -181,6 +190,7 @@ struct CargoIssue: LocalizedError {
     }
 
     func rename(_ ids:Set<UUID>,name:String) {
+        guard canEdit(ids) else {return}
         guard !busy, !locked else {message="请等当前操作完成后再改名";return}
         let stem=name.trimmingCharacters(in:.whitespacesAndNewlines)
         guard CargoDisk.validName(stem), stem.utf8.count <= 180 else {message="请缩短名称并避开 / 和 :";return}
@@ -213,6 +223,7 @@ struct CargoIssue: LocalizedError {
     }
 
     func updateText(_ id:UUID,text:String) {
+        guard canEdit([id]) else {return}
         guard !busy, !locked, let index=items.firstIndex(where:{$0.id==id}),
               [.text,.link].contains(items[index].kind) else {return}
         let old=items[index]
@@ -228,7 +239,7 @@ struct CargoIssue: LocalizedError {
     }
 
     private func moveToBin(_ ids:Set<UUID>, now:Date, expired:Bool) {
-        let safe=ids.subtracting(protectedIDs?() ?? [])
+        let safe=ids.subtracting(inUseIDs)
         let bin=items.enumerated().compactMap { i,item in
             safe.contains(item.id) ? Removed(item:item,index:i,date:now) : nil
         }
@@ -267,7 +278,7 @@ struct CargoIssue: LocalizedError {
     /// Expiry never touches user sources, groups, pinned items or linked tasks.
     func cleanExpired(now:Date = Date()) {
         guard !busy,!locked else {return}
-        let keep=protectedIDs?() ?? []
+        let keep=inUseIDs
         let obsolete=removed.filter {now.timeIntervalSince($0.date) >= 7*86400 && !keep.contains($0.item.id)}
         if !obsolete.isEmpty {
             let ids=Set(obsolete.map(\.item.id))

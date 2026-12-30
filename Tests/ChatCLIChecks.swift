@@ -2,6 +2,17 @@ import Foundation
 
 /// Local fake commands only. These tests do not contact a provider.
 func checkChatCLI() async throws {
+    let chat = ChatCLI.codexArguments(ephemeral: true)
+    let cargo = CargoBrief.args([])
+    precondition(chat.contains("--ephemeral") && !cargo.contains("--ephemeral"))
+    precondition(chat.filter { $0 != "--ephemeral" } == Array(cargo.dropLast(2)))
+    precondition(cargo.suffix(2) == ["--", "-"])
+    precondition(Set(chat).isDisjoint(with: ["--web-search", "--no-read-memories", "--no-subagents"]))
+    for option in [#"web_search="disabled""#, "features.memories=false", "features.multi_agent=false",
+                   "features.multi_agent_v2=false", "features.shell_tool=false", "mcp_servers={}"] {
+        precondition(zip(chat, chat.dropFirst()).contains { $0 == "-c" && $1 == option })
+    }
+    print("PASS Codex shared read-only arguments, disabled search, memory and subagents, separate thread lifetimes")
     let fm = FileManager.default
     let bin = fm.temporaryDirectory.appendingPathComponent("CLI fixture \(UUID().uuidString)",isDirectory:true)
     try fm.createDirectory(at:bin,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -34,7 +45,7 @@ func checkChatCLI() async throws {
 
     """#
     try install(.codex,initial + #"""
-    case "$*" in *--ephemeral*--ignore-user-config*"--sandbox read-only"*--no-read-memories*shell_tool*plugins*) ;; *) exit 8 ;; esac
+    case "$*" in *--ephemeral*--ignore-user-config*"--sandbox read-only"*features.shell_tool=false*features.plugins=false*) ;; *) exit 8 ;; esac
     echo '{"type":"item.completed","item":{"type":"reasoning","text":"DO-NOT-DISPLAY"}}'
     echo '{"type":"item.completed","item":{"type":"agent_message","text":"intermediate"}}'
     echo '{"type":"item.completed","item":{"type":"agent_message","text":"  你好，Darling。 "}}'

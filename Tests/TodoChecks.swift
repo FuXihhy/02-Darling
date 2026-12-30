@@ -49,6 +49,7 @@ import SwiftUI
     cargo.addText("校样与批注")
     try await waitUntil { !cargo.busy && cargo.items.count == 1 }
     let sourceID = cargo.items[0].id
+    await checkNoteUndoLinks(dir.appendingPathComponent("note-undo"), cargoID: sourceID)
     todo.create(from: [sourceID,sourceID])
     precondition(todo.items.isEmpty && todo.draftCargo == [sourceID])
     precondition(todo.protectedIDs.contains(sourceID))
@@ -158,4 +159,59 @@ import SwiftUI
     let preserved = try Data(contentsOf: bad)
     precondition(invalid.blocked && preserved == original)
     print("PASS preserved unreadable todo file, rendered light, dark, empty and compact board")
+}
+
+@MainActor private func checkNoteUndoLinks(_ dir: URL, cargoID: UUID) async {
+    let domain = "local.darling.test.undo." + UUID().uuidString
+    let preferences = UserDefaults(suiteName: domain)!
+    defer { preferences.removePersistentDomain(forName: domain) }
+    let planner = PlannerStore(directory: dir, preferences: preferences)
+    planner.hidden = true
+    planner.askBeforeDeletingNotes = false
+    let todo = TodoStore(planner: planner, directory: dir)
+    // Let the actual planner observer consume the deletion before undoing it.
+    func drainSync() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+    let note = planner.newNote(PlannerNote(text: "复核材料"))
+    let date = Date.now.addingTimeInterval(3600)
+    planner.schedule(note, for: date, offsets: [])
+    var event = planner.linked(note)!
+    event.task = true
+    planner.save(event)
+    await drainSync()
+    let id = todo.items[0].id
+    todo.addStep("核对附件", to: id)
+    todo.attach([cargoID], to: id)
+    let original = todo.item(id)!
+    planner.requestNoteDeletion(note, in: nil)
+    await drainSync()
+    precondition(todo.items.count == 1 && todo.item(id)?.eventID == nil && todo.protectedIDs == [cargoID])
+    planner.undoNoteRemoval()
+    // The planner has already flushed. A restart before the next main-queue
+    // turn must not create a second task from the restored entry either.
+    let reopened = PlannerStore(directory: dir, preferences: preferences)
+    reopened.hidden = true
+    precondition(TodoStore(planner: reopened, directory: dir).items == [original])
+    await drainSync()
+    precondition(todo.items == [original])
+    planner.toggle(event.id, on: date)
+    await drainSync()
+    precondition(todo.item(id)?.completed == true)
+    todo.toggle(id)
+    precondition(planner.event(event.id)?.isDone(date) == false)
+    print("PASS undo after note deletion reuses the original task, checklist, cargo and completion link across deferred sync and reload")
+
+    planner.requestNoteDeletion(note, in: nil)
+    await drainSync()
+    let replacement = PlannerEntry(title: original.title, date: date, task: true, offsets: [])
+    planner.save(replacement)
+    todo.attachEvent(replacement, to: id)
+    planner.undoNoteRemoval()
+    await drainSync()
+    precondition(todo.item(id)?.eventID == replacement.id && todo.item(id)?.cargo == [cargoID])
+    precondition(todo.items.count == 2 && todo.items.filter { $0.eventID == event.id }.count == 1)
+    print("PASS undo does not replace a newer schedule or merge equal titles")
 }

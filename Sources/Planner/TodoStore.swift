@@ -17,6 +17,9 @@ struct TodoItem: Codable, Identifiable, Equatable {
     var cargo: [UUID] = []
     var noteID: UUID?
     var eventID: UUID?
+    // An undoable note deletion detaches this row. Keep the exact event ID
+    // across the gap between the planner's save and our deferred sync.
+    var undoEventID: UUID?
     var jobID: String?
 }
 
@@ -201,15 +204,21 @@ enum TodoFilter: String, CaseIterable, Identifiable {
         guard canModify else { return }
         let entries = planner.entries.filter(\.task)
         var byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        let linked = Set(items.compactMap(\.eventID))
         var next = items
         for i in next.indices {
-            guard let id = next[i].eventID else { continue }
+            // Only reclaim our own event, and never displace a newer link.
+            let previous = next[i].undoEventID.flatMap { linked.contains($0) ? nil : $0 }
+            next[i].undoEventID = nil
+            guard let id = next[i].eventID ?? previous else { continue }
             if let e = byID.removeValue(forKey: id) {
+                next[i].eventID = id
                 next[i].title = e.title
                 next[i].completed = e.isDone(Self.occurrence(e, at: now))
             } else {
                 // Calendar deletion or conversion to an ordinary appointment
                 // must never discard the user's attachments or checklist.
+                if planner.canUndoRemoval(ofEvent: id) { next[i].undoEventID = id }
                 next[i].eventID = nil
             }
         }

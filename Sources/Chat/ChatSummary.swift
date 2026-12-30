@@ -8,8 +8,12 @@ import Foundation
         var lines = [String]()
         func short(_ value:String) -> String {
             let text = value.split(whereSeparator:\.isWhitespace).joined(separator:" ")
-            guard !DarlingJob.validID(text), !text.contains("://"), !text.contains("/Users/"),
-                  !text.hasPrefix("/"), !text.hasPrefix("~/") else {return ""}
+            // Inspect the entire label before truncation. A path or thread ID
+            // may follow ordinary text, including Chinese without a separator.
+            let check = text.precomposedStringWithCompatibilityMapping
+            guard check.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\")) == nil,
+                  check.range(of: #"(?i)thr_[a-z0-9_-]+|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"#,
+                              options: .regularExpression) == nil else {return ""}
             return String(text.prefix(50))
         }
         func jobName(_ job:DarlingJob) -> String {

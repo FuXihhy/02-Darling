@@ -97,6 +97,9 @@ private enum CargoFilter: String, CaseIterable {
         }
         .sheet(item:$prompt) { request in
             CargoPromptEditor(request:request,red:red) { input in
+                // The other shelf can open a preview while this editor is up.
+                // Leave the draft in place if its attachment is now reserved.
+                if request.intent != .group,!store.canEdit(request.ids) {return store.message}
                 switch request.intent {
                 case .rename: store.rename(request.ids,name:input)
                 case .group: store.group(request.ids,name:input)
@@ -104,6 +107,7 @@ private enum CargoFilter: String, CaseIterable {
                 default: break
                 }
                 prompt=nil
+                return nil
             }
         }
         .quickLookPreview($preview)
@@ -383,6 +387,7 @@ private enum CargoFilter: String, CaseIterable {
             if !data.isEmpty {NSPasteboard.general.clearContents();NSPasteboard.general.writeObjects(data)}
         case .group, .edit, .rename:
             guard !noSelection else {return}
+            guard action == .group || store.canEdit(target) else {toast=store.message;return}
             let initial:String
             switch action {
             case .group:initial=picked.first?.group ?? ""
@@ -414,8 +419,9 @@ private struct CargoPrompt:Identifiable {
 private struct CargoPromptEditor:View {
     let request:CargoPrompt
     let red:Color
-    let done:(String)->Void
+    let done:(String)->String?
     @State private var draft=""
+    @State private var error:String?
     @FocusState private var focused:Bool
     @Environment(\.dismiss) private var dismiss
     private var title:String {
@@ -447,11 +453,12 @@ private struct CargoPromptEditor:View {
                         request.ids.count == 1 ? "保留文件扩展名，原文件不受影响。":"按当前顺序追加编号 01、02…，保留文件扩展名。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if let error {Text(error).foregroundStyle(.secondary).font(.caption).fixedSize(horizontal:false,vertical:true)}
             HStack {
-                if request.intent == .group {Button("移出资料组"){done("")}}
+                if request.intent == .group {Button("移出资料组"){error=done("")}}
                 Spacer()
                 Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
-                Button("保存"){done(draft)}.buttonStyle(.borderedProminent)
+                Button("保存"){error=done(draft)}.buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return,modifiers:request.intent == .edit ? [.command]:[])
                     .disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }

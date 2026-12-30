@@ -101,6 +101,10 @@ func checkChatHTTP() async throws {
     rejected { _ = try ChatHTTP.makeRequest(query(.compatible, "https://api.example/v1")) }
     rejected { _ = try ChatHTTP.url(.ollama, endpoint: "https://server.invalid") }
     rejected { _ = try ChatHTTP.makeRequest(query(.openAI, "", key:"bad\r\nX-Test: 1")) }
+    let boundary = String(repeating:"B", count:2048)
+    let accepted = try ChatHTTP.makeRequest(query(.openAI, "", key:boundary))
+    precondition(accepted.value(forHTTPHeaderField:"Authorization") == "Bearer " + boundary)
+    rejected { _ = try ChatHTTP.makeRequest(query(.openAI, "", key:boundary + "C")) }
     let ollama = try ChatHTTP.makeRequest(query(.ollama, "", key:"ignored"))
     precondition(ollama.url?.absoluteString == "http://127.0.0.1:11434/v1/chat/completions")
     precondition(ollama.value(forHTTPHeaderField:"Authorization") == nil)

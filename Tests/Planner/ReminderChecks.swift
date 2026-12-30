@@ -68,6 +68,51 @@ func checkReminderRecovery() throws {
         calendar.date(byAdding: .day, value: n, to: base)!.addingTimeInterval(Double(minutes * 60))
     }
 
+    // The last poll may be just before, exactly at, or after the deadline.
+    for seconds in [-1, 0, 60] {
+        let folder = "completed-\(seconds)"
+        let store = open(folder)
+        let item = PlannerEntry(title: "提前完成", date: base)
+        store.save(item, now: day(0, -10))
+        store.toggle(item.id, on: base, now: day(0, -5))
+        let poll = base.addingTimeInterval(Double(seconds))
+        store.checkReminders(now: poll)
+        precondition(store.pending.isEmpty)
+        if seconds >= 0 {
+            let saved = open(folder).event(item.id)!
+            precondition(saved.delivered == ["once/0"] && saved.reminderFrom == poll)
+        }
+        store.toggle(item.id, on: base, now: base.addingTimeInterval(61))
+        store.flush()
+        let restart = open(folder)
+        store.checkReminders(now: day(0, 2))
+        restart.checkReminders(now: day(0, 2), resuming: true)
+        precondition(!restart.event(item.id)!.isDone(base))
+        precondition(store.pending.isEmpty && restart.pending.isEmpty)
+    }
+    print("PASS completed deadlines stay silent on reopen and restart, including exact and between-poll deadlines")
+
+    do {
+        let store = open("partial-completion")
+        let item = PlannerEntry(title: "每日练习", date: base, cycle: .day, offsets: [0, 37])
+        store.save(item, now: day(0, -60))
+        store.toggle(item.id, on: day(1), now: day(0, -40))
+        // No polls until after tomorrow's advance reminder. Today's genuinely
+        // missed alerts still need recovery, and tomorrow's on-time alert is live.
+        store.toggle(item.id, on: day(1), now: day(1, -36))
+        store.flush()
+        let restart = open("partial-completion")
+        restart.checkReminders(now: day(1, -35), resuming: true)
+        precondition(restart.pending.map(\.occurrence) == [base] && restart.pending[0].missed)
+        restart.respond(to: restart.pending, now: day(1, -34))
+        restart.checkReminders(now: day(1))
+        precondition(restart.pending.map(\.occurrence) == [day(1)] && restart.pending[0].offset == 0)
+        restart.respond(to: restart.pending, now: day(1, 1))
+        restart.checkReminders(now: day(2, -37))
+        precondition(restart.pending.map(\.occurrence) == [day(2)] && restart.pending[0].offset == 37)
+        print("PASS reopening one recurrence preserves other missed, remaining and future advance reminders")
+    }
+
     do {
         let setup = open("shutdown")
         let series = PlannerEntry(title: "阅读", date: base, cycle: .day, offsets: [0, 15, 1440])

@@ -37,8 +37,12 @@ final class ChatKeys: Sendable {
                 kSecAttrSynchronizable as String: false]
     }
 
-    private func validate(_ input: String) throws -> String {
+    /// Use the same limits before replacing a credential and before sending it.
+    static func validate(_ input: String) throws -> String {
         let token = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.utf8.count <= 2048 else {
+            throw ChatFailure("API 密钥过长，请使用不超过 2048 个可见 ASCII 字符的密钥。")
+        }
         guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw ChatFailure("请输入有效的 API 密钥，检查是否含有空格或换行。")
         }
@@ -65,14 +69,14 @@ final class ChatKeys: Sendable {
         guard let data = item as? Data, let token = String(data: data, encoding: .utf8) else {
             throw ChatFailure("无法读取已存的模型密钥，请重新保存。")
         }
-        return try validate(token)
+        return try Self.validate(token)
     }
 
     func save(_ key: String, for kind: ChatProvider, endpoint: String) throws {
         guard let id = account(kind, endpoint) else {
             throw ChatFailure("请先选择需要密钥的服务，并填写接口地址。")
         }
-        let token = try validate(key)
+        let token = try Self.validate(key)
         if let isolatedKeys { return isolatedKeys.withLock { $0[id] = token } }
         let query = try identity(id)
         let value = [kSecValueData as String: Data(token.utf8)]

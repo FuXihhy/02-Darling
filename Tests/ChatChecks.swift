@@ -101,6 +101,23 @@ import AppKit
     let anon = ChatSummary.excerpt(.agenda,names:false,context:context,memory:nil)!
     let explicit = ChatSummary.excerpt(.agenda,names:true,context:context,memory:nil)!
     precondition(!anon.text.contains(marker) && explicit.text.contains(marker) && !explicit.text.contains("不公开"))
+    for title in ["备份 /Volumes/Example/demo.pdf", #"归档 D:\Examples\demo.pdf"#,
+                  #"共享 \\server\example"#, "读 ~/demo", "检查 https://example.invalid",
+                  "同步thr_sample的内容", "整理00000000-0000-4000-8000-000000000003的笔记",
+                  "复核 " + String(repeating:"x", count:60) + "/private",
+                  "检查 ／例子", "保留正常标题"] {
+        var test = context
+        test.entries = [PlannerEntry(title:title,date:later)]
+        test.jobs = [DarlingJob(id:"thr_sample",turn:"example",project:title,status:.running,
+                                updated:now,start:now,end:nil,duration:nil)]
+        for kind in [ChatAttachment.agenda, .work] {
+            let hidden = ChatSummary.excerpt(kind,names:false,context:test,memory:nil)!
+            let shared = ChatSummary.excerpt(kind,names:true,context:test,memory:nil)!
+            precondition(!hidden.text.isEmpty)
+            precondition(title == "保留正常标题" ? shared.text.contains(title) : shared.text == hidden.text)
+        }
+    }
+    print("PASS agenda and work keep time and status but omit embedded paths and session IDs before truncation")
     context = CompanionContext(now:now,calendar:.current,options:c.options,schedule:.off,entries:context.entries)
     precondition(ChatSummary.excerpt(.agenda,names:true,context:context,memory:nil)==nil)
     context.jobs = [DarlingJob(id:"thr_001",turn:"sample",project:marker,status:.running,updated:now,start:now,end:nil,duration:nil,pendingQuestions:2)]
@@ -132,6 +149,14 @@ import AppKit
     precondition(chat.keyDraft.isEmpty && chat.notice != nil)
     chat.test();ready{!chat.busy}
     precondition(sent.last?.key=="fixture-only-secret")
+    chat.draft = "尚未发送"
+    chat.keyDraft = String(repeating:"X",count:2049)
+    chat.changeKey(remove:false);ready{!chat.busy}
+    precondition(chat.notice == nil && chat.error?.contains("2048") == true && chat.draft == "尚未发送")
+    chat.keyDraft = ""
+    chat.test();ready{!chat.busy}
+    precondition(sent.last?.key=="fixture-only-secret")
+    print("PASS invalid credential keeps the chat draft and previous credential without a false success notice")
     chat.profile.endpoint = "https://second.example.org/v1"
     chat.test();ready{!chat.busy}
     precondition(sent.last?.key=="")

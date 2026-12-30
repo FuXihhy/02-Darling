@@ -40,6 +40,22 @@ enum ChatCLI {
         return nil
     }
 
+    /// The chat and Drop Space entry points share one restricted invocation.
+    /// Config overrides also work on CLIs without the newer dedicated switches.
+    static func codexArguments(ephemeral: Bool) -> [String] {
+        var args = ["--no-daemon", "-a", "never", "exec", "--skip-git-repo-check"]
+        if ephemeral { args.append("--ephemeral") }
+        args += ["--ignore-user-config", "--sandbox", "read-only", "--color", "never", "--json",
+                 "-c", #"web_search="disabled""#, "-c", "project_doc_max_bytes=0",
+                 "-c", "skills.bundled.enabled=false", "-c", "skills.include_instructions=false",
+                 "-c", "mcp_servers={}"]
+        for feature in ["shell_tool", "apps", "plugins", "hooks", "memories", "multi_agent",
+                        "multi_agent_v2", "browser_use", "computer_use", "image_generation"] {
+            args += ["-c", "features.\(feature)=false"]
+        }
+        return args
+    }
+
     private static func command(_ request: ChatRequest) throws -> ([String],Data) {
         let model = request.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.hasPrefix("-"), model.utf8.count <= 180,
@@ -53,15 +69,7 @@ enum ChatCLI {
         """
         var input: Data
         if request.provider == .codex {
-            args = ["--no-daemon", "-a", "never", "exec", "--skip-git-repo-check", "--ephemeral",
-                    "--ignore-user-config", "--sandbox", "read-only", "--web-search", "disabled",
-                    "--no-read-memories", "--no-subagents", "--color", "never", "--json",
-                    "-c", "project_doc_max_bytes=0", "-c", "skills.bundled.enabled=false",
-                    "-c", "skills.include_instructions=false", "-c", "mcp_servers={}"]
-            for feature in ["shell_tool", "apps", "plugins", "hooks", "memories", "multi_agent_v2",
-                            "browser_use", "computer_use", "image_generation"] {
-                args += ["--disable", feature]
-            }
+            args = codexArguments(ephemeral: true)
             input = Data(prompt.utf8)
         } else {
             // Denials are scoped to this invocation, with no edits to the user's settings.

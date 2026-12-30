@@ -125,7 +125,10 @@ struct ChatTurn: Identifiable {
         let address: String
         do { address = try ChatHTTP.url(p,endpoint:profile.endpoint).absoluteString }
         catch { self.error = error.localizedDescription; return }
-        let token = keyDraft
+        // Reject invalid input before resetting the current conversation or draft.
+        let token: String
+        do { token = remove ? "" : try ChatKeys.validate(keyDraft) }
+        catch { notice = nil; self.error = Self.describe(error); return }
         resetConnection()
         let id = generation
         saving = true

@@ -10,6 +10,9 @@ import AppKit
     @Published private(set) var window:NSWindow?
     private var work:Task<Void,Never>?
     private(set) var packing=false
+    private var finishInBackground=false
+    private weak var sourceStore:CargoStore?
+    private var released:(ids:[UUID],message:String)?
     func finishPacking() async {
         if packing {await work?.value}
     }
@@ -45,14 +48,17 @@ import AppKit
     func status(for id:String)->String? {statusByID[id]}
     func present(ids:[UUID],store:CargoStore,title:String,todo:UUID?,executable:URL?,isolated:Bool) {
         if busy {bringForward();return}
+        if let existing=store.preview,existing !== self,!existing.records.isEmpty {existing.bringForward();return}
         let wanted=Set(ids)
         let items=store.items.filter{wanted.contains($0.id)}
         guard items.count==wanted.count else {store.message="部分资料已移除，请重新选择。";return}
         let newKey=(todo?.uuidString ?? "")+items.map{$0.id.uuidString}.joined(separator:"/")
-        if key==newKey,window != nil,!records.isEmpty || todoID != nil {bringForward();return}
+        if key==newKey,window != nil,released != nil || records.map(\.id)==items.map(\.id) {bringForward();return}
         saveDraft()
+        sourceStore=store;released=nil
         key=newKey;todoID=todo;root=store.root;self.isolated=isolated;self.executable=executable
         text=drafts[key] ?? title;jobID=nil;project=nil;output="";preview=false
+        store.preview=self
         records=items
         if window==nil {
             let w=NSWindow(contentRect:NSRect(x:0,y:0,width:530,height:540),
@@ -68,10 +74,33 @@ import AppKit
         prepare();bringForward()
     }
     func bringForward() {
+        finishInBackground=false
+        if let released,output.isEmpty {restorePreview(released)}
         if isolated {window?.orderFrontRegardless();return}
         NSApp.activate()
         if window?.isMiniaturized==true {window?.deminiaturize(nil)}
         window?.makeKeyAndOrderFront(nil)
+    }
+    private func releaseBackgroundPreview() {
+        guard finishInBackground else {return}
+        finishInBackground=false
+        // Keep the answer, task draft and thread reachable from the dashboard.
+        // A retry must review the current copies, not the previous send's bytes.
+        released=(records.map(\.id),error.isEmpty ? state:error)
+        records=[];brief=nil;confirmRisk=false
+    }
+    private func restorePreview(_ saved:(ids:[UUID],message:String)) {
+        guard let sourceStore else {return}
+        let current=Dictionary(uniqueKeysWithValues:sourceStore.items.map{($0.id,$0)})
+        let restored=saved.ids.compactMap{current[$0]}
+        guard restored.count==saved.ids.count else {
+            error=saved.message+" 部分资料已移除，请恢复资料或重新选择。"
+            return
+        }
+        released=nil
+        records=restored
+        prepare()
+        error=saved.message+(restored.isEmpty ? "":" 已重新加载资料，请确认后再发送。")
     }
     func hide(){window?.orderOut(nil)}
     private func saveDraft() {
@@ -80,11 +109,11 @@ import AppKit
     }
     func windowWillClose(_ notification:Notification) {
         if busy {return}
-        saveDraft();cancel();records=[];brief=nil;project=nil;jobID=nil
+        saveDraft();cancel();records=[];brief=nil;project=nil;jobID=nil;released=nil;sourceStore=nil
         window?.contentView=nil;window=nil
     }
     func windowShouldClose(_ sender:NSWindow)->Bool {
-        if busy {hide();return false}
+        if busy {finishInBackground=true;hide();return false}
         return true
     }
     func openThread(_ id:String) {
@@ -95,7 +124,7 @@ import AppKit
         }
     }
     func remove(_ item:CargoItem) {
-        guard !busy else {return}
+        guard !busy,released==nil else {return}
         records.removeAll{$0.id==item.id}
         prepare()
     }
@@ -121,11 +150,12 @@ import AppKit
     }
     func chooseFolder(forExport:Bool) {
         guard let window,!isolated,!working else {return}
+        let token=generation
         let panel=NSOpenPanel()
         panel.canChooseFiles=false;panel.canChooseDirectories=true;panel.canCreateDirectories=true
         panel.prompt=forExport ? "在此创建任务包":"选择项目"
         panel.beginSheetModal(for:window){ [weak self] result in
-            guard result == .OK,let path=panel.url,let self else {return}
+            guard result == .OK,let path=panel.url,let self,token==self.generation else {return}
             if forExport {self.export(to:path)} else {self.project=path}
         }
     }
@@ -135,22 +165,29 @@ import AppKit
         let pb=NSPasteboard.general
         pb.clearContents();pb.setString(text,forType:.string);state="已复制任务说明"
     }
-    private func export(to path:URL) {
-        guard let root else {return}
+    func export(to path:URL) {
+        guard !working,!records.isEmpty,let root else {return}
         error="";busy=true;working=true;packing=true;state="正在整理本地资料…"
         let items=records,task=text,token=generation
         work=Task {
-            let pack=Task.detached(priority:.userInitiated){try CargoBrief.export(items,root:root,task:task,directory:path)}
             do {
+                try Task.checkCancellation()
+                let pack=Task.detached(priority:.userInitiated){try CargoBrief.export(items,root:root,task:task,directory:path)}
                 let dest=try await withTaskCancellationHandler(operation:{try await pack.value},onCancel:{pack.cancel()})
                 guard token==generation else {return}
-                state="任务包已保存在本机";NSWorkspace.shared.activateFileViewerSelecting([dest])
+                state="任务包已保存在本机"
+                if !isolated {NSWorkspace.shared.activateFileViewerSelecting([dest])}
+            } catch is CancellationError {
+                state="已停止，保留任务说明"
             } catch {
                 guard token==generation else {return}
                 self.error=(error as? CargoIssue)?.errorDescription ?? "无法保存任务包，请检查目录权限和可用空间。"
                 state=""
             }
             packing=false;working=false;busy=false
+            // A local export sent to the background no longer needs the
+            // preview after the worker finishes. Don't leave an invisible lock.
+            if finishInBackground {finishInBackground=false;window?.close()}
         }
     }
     private func started(_ id:String,token:UUID) {
@@ -161,6 +198,15 @@ import AppKit
     }
     func send() {
         guard canSubmit,let brief,let executable else {return}
+        startSend(brief,executable:executable)
+    }
+#if QA
+    func sendFixture() {
+        guard isolated,!working,let brief,let root else {return}
+        startSend(brief,executable:root.deletingLastPathComponent().appendingPathComponent("codex"))
+    }
+#endif
+    private func startSend(_ brief:CargoBrief,executable:URL) {
         guard let root else {return}
         // Retain an empty working directory so a later resume has a valid cwd.
         // Neither the shelf nor the temporary image directory is the project.
@@ -185,14 +231,18 @@ import AppKit
                 state=""
             }
             if let jobID {statusByID[jobID]=output.isEmpty ? "未完成":"本轮结束"}
-            working=false;busy=false;didFinish?()
+            working=false;busy=false;releaseBackgroundPreview();didFinish?()
         }
     }
     func cancel() {
+        // Keep the preview reserved and wait for the worker to clean up its
+        // staging directory before letting a different handoff take over.
+        if packing {work?.cancel();state="正在停止打包…";return}
         generation=UUID();work?.cancel();work=nil;packing=false
         if busy {
             state="已停止，保留任务说明"
             if let jobID {statusByID[jobID]="已停止"}
+            releaseBackgroundPreview()
             didFinish?()
         }
         working=false;busy=false

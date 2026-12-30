@@ -19,6 +19,16 @@ func checkChatKeys() throws {
     try keys.save("synthetic-b", for: .openAI, endpoint: "")
     try keys.save("synthetic-c", for: .compatible, endpoint: " \(address)\n")
     try expect(.compatible, address, "synthetic-c")
+    let limit = String(repeating:"A", count:2048)
+    for (kind, endpoint, previous) in [(ChatProvider.openAI, "", "synthetic-b"),
+                                       (.deepseek, "", "synthetic-a"), (.compatible, address, "synthetic-c")] {
+        try keys.save(" \(limit)\n", for:kind, endpoint:endpoint)
+        try expect(kind, endpoint, limit)
+        try rejected { try keys.save(limit + "B", for:kind, endpoint:endpoint) }
+        try expect(kind, endpoint, limit)
+        try keys.save(previous, for:kind, endpoint:endpoint)
+    }
+    print("PASS 2048-byte credentials accepted and 2049 rejected without replacing any saved key")
     for changed in ["", address + "/", address.uppercased(), "https://example.invalid/tenant-b/v1",
                     "https://other.invalid/tenant-a/v1", "https://api.deepseek.com/chat/completions"] {
         try expect(.compatible, changed, "")

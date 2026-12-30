@@ -163,7 +163,7 @@ private struct SmallHold:View {
         store.protectedIDs={ [weak self] in
             guard let self else {return []}
             if todo.blocked {return Set(store.items.map(\.id))}
-            return todo.protectedIDs.union(transfer.protectedIDs)
+            return todo.protectedIDs
         }
     }
 
@@ -295,10 +295,13 @@ private struct SmallHold:View {
         taskSheet=sheet
         NSApp.activate();sheet.makeKeyAndOrderFront(nil)
     }
-    static func taskLines(_ str:String)->[String] {
+    static func taskLines(_ str:String,stripMarkers:Bool=true)->[String] {
         str.components(separatedBy:.newlines).compactMap { line in
-            let item=line.trimmingCharacters(in:.whitespaces).replacingOccurrences(
-                of:#"^(?:[-*•·]\s+|\d+[.、)]\s*|☐\s*)?(?:\[ \]\s*)?"#,with:"",options:.regularExpression)
+            let trimmed=line.trimmingCharacters(in:.whitespaces)
+            // Only strip once when building the preview. A dot before a digit
+            // belongs to a decimal, date or version, not the list marker.
+            let item=stripMarkers ? trimmed.replacingOccurrences(
+                of:#"^(?:[-*•·]\s+|\d+(?:[、)]|\.(?!\d))\s*|☐\s*)?(?:\[ \]\s*)?"#,with:"",options:.regularExpression) : trimmed
             return item.isEmpty ? nil:item
         }
     }
@@ -446,7 +449,7 @@ private struct TaskImport:View {
             HStack {
                 Spacer()
                 Button("取消"){done([])}.keyboardShortcut(.cancelAction)
-                Button("添加待办"){done(CargoHub.taskLines(text))}.buttonStyle(.borderedProminent)
+                Button("添加待办"){done(CargoHub.taskLines(text,stripMarkers:false))}.buttonStyle(.borderedProminent)
                     .disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
         }.padding(20).frame(width:420,height:320).tint(.pink)

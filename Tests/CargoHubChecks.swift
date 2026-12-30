@@ -166,6 +166,13 @@ private actor ThreadSignal {
     hub.open();precondition(!drawer.isVisible)
     app.pet.presenting=false
     print("PASS simulated pet drop, two direct drops in open panel, shared shelf, pinning, presentation, tasks, references, text extraction")
+    let extracted=CargoHub.taskLines("1. 3.14 复核\r\n2026.12.30 例会\n2.0.1 发布\n3、检查\n4)测试\n5. 6. 保留")
+    let confirmed=CargoHub.taskLines(extracted.joined(separator:"\n")+"\n   \n  7. 手动输入  \n- 手动标题",stripMarkers:false)
+    let expected=["3.14 复核","2026.12.30 例会","2.0.1 发布","检查","测试","6. 保留","7. 手动输入","- 手动标题"]
+    precondition(confirmed==expected)
+    tasks.importLines(confirmed)
+    precondition(tasks.items.suffix(expected.count).map(\.title)==expected)
+    print("PASS task extraction strips markers once and preserves decimal, date, version and edited prefixes")
     let selected=shelf.items.filter{$0.id==first.id}
     let title="检查图注是否准确"
     tasks.onHandoff?([first.id],title,task)
@@ -190,7 +197,8 @@ private actor ThreadSignal {
     #!/bin/sh
     set -eu
     case "$*" in *--ephemeral*|*检查图注*|*核对第三*) exit 2 ;; esac
-    case "$*" in *"exec"*"--sandbox read-only"*"--json"*"--disable shell_tool"*) ;; *) exit 3 ;; esac
+    case "$*" in *"exec"*"--sandbox read-only"*"--json"*) ;; *) exit 3 ;; esac
+    case "$*" in *"features.shell_tool=false"*) ;; *) exit 3 ;; esac
     input=$(cat)
     case "$input" in *检查图注*核对第三*) ;; *) exit 4 ;; esac
     echo '{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000033"}'
@@ -212,4 +220,96 @@ private actor ThreadSignal {
     await shelf.finishPendingWork()
     precondition(!shelf.busy && shelf.items.prefix(2).compactMap(\.text) == ["第二份","第一份"])
     print("PASS reverse pinch over small panel and pending file queue drained in order before exit")
+    transfer.window?.close()
+    let text=shelf.items[0],other=shelf.items[1]
+    let link=shelf.items.first{$0.kind == .link}!
+    let pair:Set<UUID>=[text.id,link.id]
+    tasks.onHandoff?(Array(pair),title,task)
+    shelf.updateText(text.id,text:"未确认的文字")
+    shelf.updateText(link.id,text:"https://example.org/changed")
+    shelf.rename([text.id,other.id],name:"改名")
+    precondition(shelf.items.contains(other))
+    shelf.remove(pair)
+    shelf.retentionDays=1
+    shelf.cleanExpired(now:Date().addingTimeInterval(2*86400))
+    precondition(shelf.items.contains(text) && shelf.items.contains(link))
+    // A task's references should still permit edits outside the preview.
+    shelf.updateText(first.id,text:"待办中的资料")
+    precondition(shelf.items.first{$0.id==first.id}?.text=="待办中的资料")
+    try await ready{!transfer.working}
+    let snapshot=transfer.brief!
+    precondition(snapshot.parts.map(\.body)==[text.text!,link.text!])
+    let exports=dir.appendingPathComponent("handoff-check")
+    try CargoDisk.prepare(exports)
+    transfer.export(to:exports)
+    transfer.cancel()
+    await transfer.finishPacking()
+    let cancelled=try FileManager.default.contentsOfDirectory(atPath:exports.path)
+    precondition(!transfer.busy && cancelled.isEmpty)
+    // Simulate external changes to the test copies after the preview loaded.
+    for record in [text,link] {try Data("external edit".utf8).write(to:shelf.url(record),options:.atomic)}
+    transfer.export(to:exports)
+    transfer.window?.performClose(nil)
+    shelf.rename(pair,name:"后台改名")
+    precondition(transfer.packing && !transfer.window!.isVisible && shelf.items.contains(text))
+    await transfer.finishPacking()
+    precondition(transfer.window==nil && shelf.canEdit(pair))
+    let package=exports.appendingPathComponent("02 任务包")
+    let manifest=try String(contentsOf:package.appendingPathComponent("任务说明.md"),encoding:.utf8)
+    for (record,slot) in [(text,"001"),(link,"002")] {
+        let bytes=try Data(contentsOf:package.appendingPathComponent("资料/\(slot)/\(record.name)"))
+        let expected=try CargoDisk.textPayload(record.text!,kind:record.kind)
+        precondition(bytes==expected.data && manifest.contains(record.text!) && manifest.contains(record.name))
+        try bytes.write(to:shelf.url(record),options:.atomic)
+    }
+    tasks.onHandoff?(Array(pair),title,task)
+    try await ready{!transfer.working}
+    transfer.remove(text)
+    shelf.updateText(text.id,text:"重新编辑")
+    precondition(shelf.items.first{$0.id==text.id}?.text=="重新编辑" && !shelf.canEdit([link.id]))
+    transfer.window?.close()
+    shelf.updateText(link.id,text:link.text!)
+    shelf.rename([text.id],name:"重新命名")
+    precondition(shelf.items.first{$0.id==text.id}?.name=="重新命名.txt" && shelf.canEdit(pair))
+    shelf.remove([text.id])
+    precondition(!shelf.items.contains{$0.id==text.id})
+    print("PASS handoff protects selection from edits and expiry, cancels safely, exports confirmed text and URL in background and releases on detach/close")
+    shelf.addText(first.text!)
+    await shelf.finishPendingWork()
+    let sent=shelf.items[0]
+    func sendInBackground(_ message:String) async throws {
+        transfer.present(ids:[sent.id],store:shelf,title:message,todo:nil,executable:tool,isolated:true)
+        try await ready{!transfer.working}
+        transfer.text=message
+        transfer.sendFixture()
+        transfer.window?.performClose(nil)
+        precondition(transfer.busy && !transfer.window!.isVisible && !shelf.canEdit([sent.id]))
+        try await ready{!transfer.working}
+        precondition(shelf.canEdit([sent.id]) && transfer.records.isEmpty && transfer.brief==nil)
+    }
+    try await sendInBackground(title)
+    try await ready{transfer.jobID==id}
+    shelf.updateText(sent.id,text:"后台完成后已修改")
+    transfer.bringForward() // Dashboard shortcut
+    transfer.export(to:exports)
+    precondition(transfer.window!.isVisible && !transfer.working && transfer.brief==nil)
+    precondition(transfer.output==reply && transfer.jobID==id && transfer.text==title)
+    transfer.window?.close()
+    let draft="这条任务应由模拟命令行拒绝"
+    try await sendInBackground(draft)
+    let failure=transfer.error
+    precondition(!failure.isEmpty)
+    shelf.remove([sent.id])
+    transfer.bringForward()
+    transfer.export(to:exports)
+    precondition(!transfer.working && transfer.records.isEmpty && transfer.brief==nil)
+    precondition(transfer.error.contains(failure) && transfer.text==draft)
+    shelf.undoRemove()
+    shelf.updateText(sent.id,text:"重试时的新版本")
+    transfer.bringForward()
+    try await ready{!transfer.working}
+    precondition(transfer.brief?.parts.first?.body=="重试时的新版本" && transfer.text==draft)
+    precondition(transfer.error.contains(failure) && !shelf.canEdit([sent.id]))
+    transfer.window?.close()
+    print("PASS background fake CLI success and failure release references, retain reply and draft, refuse missing attachments and reload retry")
 }

@@ -182,6 +182,9 @@ final class PlannerStore: ObservableObject {
     }
     @Published private var removed: [RemovedNote] = []
     var lastRemovedNote: PlannerNote? { removed.last?.item }
+    func canUndoRemoval(ofEvent id: UUID) -> Bool {
+        removed.contains { $0.event?.id == id && $0.event?.task == true }
+    }
     private let preferences: UserDefaults
     @Published var notesSpellCheck: Bool {
         didSet { preferences.set(notesSpellCheck, forKey: "notes.spellCheck") }
@@ -568,18 +571,18 @@ final class PlannerStore: ObservableObject {
             return ($0.occurrence(on: day) ?? day) < ($1.occurrence(on: day) ?? day)
         }
     }
-    func toggle(_ id: UUID, on day: Date) {
+    func toggle(_ id: UUID, on day: Date, now: Date = .now) {
         guard !blocked, let i = entries.firstIndex(where: { $0.id == id }),
               let date = entries[i].occurrence(on: day) else { return }
-        let token = entries[i].key(date)
-        if entries[i].isDone(date) { archive.events[i].finished.remove(token) }
+        if entries[i].isDone(date) { archive.events[i].reopen(date, now: now) }
         else {
+            let token = entries[i].key(date)
             archive.events[i].finished.insert(token)
             archive.events[i].notices?.removeAll { $0.occurrence == date }
             if entries[i].cycle == .once { archive.events[i].deferred = nil }
         }
         changed()
-        refreshCards(at: .now)
+        refreshCards(at: now)
         onCompletion?(entries[i], date)
     }
     func move(_ id: UUID, to day: Date) -> Bool {

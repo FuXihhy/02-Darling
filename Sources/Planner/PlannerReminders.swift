@@ -48,6 +48,25 @@ extension PlannerEntry {
         PlannerDates.reminderDate(for: occurrence, offset: offset, calendar: calendar)
     }
 
+    // A receipt consumes a trigger even when completion or a snooze silences it.
+    private mutating func consumeTrigger(for event: Date, offset: Int, since start: Date,
+                                         now: Date, calendar: Calendar) -> Date? {
+        let fire = trigger(for: event, offset: offset, calendar: calendar)
+        guard fire >= start, fire <= now,
+              delivered.insert("\(key(event))/\(offset)").inserted else { return nil }
+        return fire
+    }
+
+    mutating func reopen(_ event: Date, now: Date, calendar: Calendar = .current) {
+        // The deadline may fall between two polls. Close only this occurrence's
+        // elapsed offsets without moving the cursor past other missed reminders.
+        let start = reminderFrom ?? .distantPast
+        for offset in offsets {
+            _ = consumeTrigger(for: event, offset: offset, since: start, now: now, calendar: calendar)
+        }
+        finished.remove(key(event))
+    }
+
     /// Legacy archives stored only one snooze deadline. Recover the most recent
     /// matching delivered reminder instead of jumping to today's occurrence.
     private func deferredOccurrence(_ deadline: Date, calendar: Calendar) -> Date? {
@@ -103,9 +122,10 @@ extension PlannerEntry {
         }
         var index = Dictionary(queued.indices.map { (queued[$0].occurrence, $0) }, uniquingKeysWith: { a,_ in a })
         func enqueue(_ event: Date, offset: Int) {
-            let fire = trigger(for: event, offset: offset, calendar: calendar)
-            guard fire >= start, fire <= now,
-                  delivered.insert("\(key(event))/\(offset)").inserted else { return }
+            guard let fire = consumeTrigger(for: event, offset: offset, since: start,
+                                            now: now, calendar: calendar) else { return }
+            changed = true
+            guard !isDone(event) else { return }
             let notice = PlannerNotice(event: id, occurrence: event, trigger: fire, offset: offset,
                                        missed: (resuming && now > fire) || now.timeIntervalSince(fire) >= 60)
             if let i = index[event] {
@@ -122,7 +142,7 @@ extension PlannerEntry {
             var day = cycle == .once ? first : max(first, occurrenceDay(at: start, offset: offset))
             let end = occurrenceDay(at: now, offset: offset)
             while day <= end {
-                if let event = occurrence(on: day, calendar: calendar), !isDone(event) { enqueue(event, offset: offset) }
+                if let event = occurrence(on: day, calendar: calendar) { enqueue(event, offset: offset) }
                 guard cycle != .once, let next = calendar.date(byAdding: .day, value: 1, to: day),
                       next > day else { break }
                 day = next

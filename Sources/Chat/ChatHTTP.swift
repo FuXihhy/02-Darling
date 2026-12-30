@@ -84,10 +84,8 @@ enum ChatHTTP {
         result.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         let key = request.key.trimmingCharacters(in: .whitespacesAndNewlines)
         if !key.isEmpty, request.provider != .ollama {
-            guard key.utf8.count <= 2048, key.utf8.allSatisfy({ (33...126).contains($0) }) else {
-                throw ChatFailure("密钥格式不正确，请检查是否包含空格或换行。")
-            }
-            result.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            let token = try ChatKeys.validate(key)
+            result.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         } else if requiresKey(request.provider, url: target) {
             throw ChatFailure("请先填写这个服务的 API 密钥。")
         }

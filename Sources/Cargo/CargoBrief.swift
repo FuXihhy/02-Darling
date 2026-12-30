@@ -86,14 +86,7 @@ struct CargoBrief:Sendable {
     }
 
     static func args(_ images:[URL])->[String] {
-        var args=["--no-daemon","-a","never","exec","--skip-git-repo-check",
-                  "--ignore-user-config","--sandbox","read-only","--web-search","disabled",
-                  "--no-read-memories","--no-subagents","--color","never","--json",
-                  "-c","project_doc_max_bytes=0","-c","skills.bundled.enabled=false",
-                  "-c","skills.include_instructions=false","-c","mcp_servers={}"]
-        for feature in ["shell_tool","apps","plugins","hooks","memories","multi_agent_v2","browser_use","computer_use","image_generation"] {
-            args += ["--disable",feature]
-        }
+        var args = ChatCLI.codexArguments(ephemeral: false)
         for image in images {args+=["--image",image.path]}
         args+=["--","-"]
         return args
@@ -137,7 +130,15 @@ struct CargoBrief:Sendable {
             let prefix=String(format:"%03d",index+1)
             let sub=folder.appendingPathComponent(prefix,isDirectory:true)
             try CargoDisk.prepare(sub)
-            try fm.copyItem(at:url,to:sub.appendingPathComponent(item.name))
+            let attachment=sub.appendingPathComponent(item.name)
+            if item.kind == .text || item.kind == .link {
+                // Use the confirmed snapshot for both the attachment and the
+                // manifest, even if another editor changed the backing file.
+                let payload=try CargoDisk.textPayload(item.text ?? "",kind:item.kind)
+                try payload.data.write(to:attachment,options:.atomic)
+            } else {
+                try fm.copyItem(at:url,to:attachment)
+            }
             manifest += "- 资料/\(prefix)/\(item.name)\n"
             if let text=item.text {manifest+="\n\(text)\n\n"}
         }
@@ -145,6 +146,7 @@ struct CargoBrief:Sendable {
         let base="02 任务包"
         var n=1,target=directory.appendingPathComponent(base,isDirectory:true)
         while fm.fileExists(atPath:target.path) { n+=1;target=directory.appendingPathComponent("\(base) \(n)",isDirectory:true) }
+        try Task.checkCancellation()
         try fm.moveItem(at:stage,to:target)
         return target
     }

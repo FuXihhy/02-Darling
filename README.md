@@ -2,12 +2,12 @@
 
 住在 macOS 和 Windows 桌面上的小零二。把她拖到屏幕边上，她会探出头。鼠标来回轻扫头顶，可以摸摸头。停在头顶片刻，她会和你打招呼。双击她就能随手写张桌面便签。
 
-**0.1.0 预览版 · 构建 41**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
+**0.1.0 预览版 · macOS 构建 42 · Windows 构建 41**　·　[校验值](SHA256SUMS)　·　[Codex / HD 桌宠素材](https://github.com/FuXihhy/zero-two-desktop-pet)
 
 | 平台 | 下载 | 使用说明 |
 | --- | --- | --- |
 | Windows 10（2004 及以上）、Windows 11 · x64 | **[Windows 便携版 ZIP](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-41-win-x64.zip)** | 完整解压后双击 `Darling.exe`。内含 .NET 8，无需另装运行时，预览版未签名。[Windows 使用说明](Windows/README.md) · [移植与验收日志](docs/windows-41.md) |
-| Apple 芯片 Mac · macOS 14 及以上 | **[macOS 版 DMG](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-41-arm64.dmg)** | 打开 DMG，将应用拖到「应用程序」。详见下方安装步骤。 |
+| Apple 芯片 Mac · macOS 14 及以上 | **[macOS 版 DMG](https://raw.githubusercontent.com/FuXihhy/02-Darling/main/dist/Darling-0.1.0-42-arm64.dmg)** | 打开 DMG，将应用拖到「应用程序」。详见下方安装步骤。[Mac 修复与验证记录](docs/macos-42.md) |
 
 两端均可独立运行，无需模型账号。在 Windows 工作台按 Ctrl + J 打开暂存舱，Ctrl + Shift + N 新建桌面便签，Ctrl + Q 退出。在 02 上按 Alt 滚动调大小。两端分别保留本地数据，未启用跨设备数据同步。
 
@@ -27,7 +27,13 @@
 </tr>
 </table>
 
-## 构建 41 · 暂存舱和待办清单
+## macOS 构建 42 · 本次修复
+
+- 暂存舱提取待办时保留小数、日期和版本号。「交给 Codex」预览期间，选中的副本会暂时锁定，关闭预览或移除相应资料后可继续编辑。
+- 撤销备忘删除时会恢复原待办及子任务和资料。取消完成后，完成期间已经过期的提醒不会在重启时再次弹出。
+- 保存模型密钥和发请求时执行相同检查。开启摘要名称后，包含路径或会话编号的名称仍会省略。两个 Codex 入口统一使用兼容的只读参数。
+
+## 暂存舱和待办清单
 
 把指针放在 02 的脸或身体上，双指张开即可打开**暂存舱**。抬手后在 02 或小舱内捏合就能收起。切换 macOS 桌面后也可以直接操作。用鼠标时，可在工作台按 ⌘J 打开小舱，或点侧栏「暂存舱」查看全部资料。
 
