@@ -11,17 +11,11 @@ internal static partial class Cargo
     private sealed partial class Board : Grid
     {
         private readonly bool small;
-        private readonly TextBox search = Ui.Input("", 178);
-        private readonly Button group, list, codex, todo, organize;
-        private readonly TextBlock count = Ui.Text("", 12, Ui.Muted, true);
-        private readonly Border surface = new()
-        {
-            CornerRadius = new CornerRadius(14),
-            BorderThickness = new Thickness(1),
-            Background = Ui.Brush("#FFF7F7"),
-            BorderBrush = Ui.Brush("#F2D4D7"),
-            Padding = new Thickness(5)
-        };
+        private readonly TextBox search = Ui.Input();
+        private readonly Button group, list, organize;
+        private readonly TextBlock count;
+        private readonly Image spinner = Spinner();
+        private readonly Border surface = new();
         private readonly WrapPanel tiles = new() { Background = Brushes.Transparent };
         private readonly List<Border> cards = [];
         private readonly List<Border> badges = [];
@@ -30,24 +24,27 @@ internal static partial class Cargo
         private readonly Canvas overlay = new() { IsHitTestVisible = false, ClipToBounds = true };
         private readonly Rectangle marker = new()
         {
-            Stroke = Ui.Red,
-            Fill = Ui.Brush("#2CC93349"),
+            Stroke = Accent,
+            Fill = Ui.Tone("#21C7354C", "#21FF7A8A"),
             RadiusX = 3,
             RadiusY = 3,
             Visibility = Visibility.Hidden
         };
         private readonly Border toast = new()
         {
-            Background = Ui.Brush("#F4352930"),
-            CornerRadius = new CornerRadius(11),
-            Padding = new Thickness(12, 7, 12, 7),
+            Background = Ui.Tone("#F5F2F2F2", "#F53B3A3B"),
+            BorderBrush = Ui.Tone("#2EC63349", "#2EFF7A8A"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(11, 6, 11, 6),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(8),
+            Margin = new Thickness(10),
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false
         };
         private int notification;
+        private bool highlight;
         private List<Item> rows = [];
         private HashSet<Guid> selected;
         private List<Item> Picked => rows.Where(i => selected.Contains(i.Id)).ToList();
@@ -64,150 +61,120 @@ internal static partial class Cargo
         private static Guid[]? dragging;
         private int insertion = -1;
 
-        private Button Tool(string caption, Action action, string? help = null, bool primary = false)
-        {
-            var button = Ui.Btn(caption, action, primary);
-            button.Padding = small ? new Thickness(8, 5, 8, 5) : new Thickness(11, 7, 11, 7);
-            button.FontSize = small ? 12 : 13;
-            button.FontWeight = FontWeights.SemiBold;
-            button.ToolTip = help;
-            return button;
-        }
-
-        private Button MenuButton(string text, Func<ContextMenu> get, string? help = null)
-        {
-            Button button = null!;
-            button = Tool(text, () =>
-            {
-                var menu = get();
-                menu.PlacementTarget = button;
-                menu.Placement = PlacementMode.Bottom;
-                menu.IsOpen = true;
-            }, help);
-            return button;
-        }
-
         public Board(bool compact, IEnumerable<Guid> focus)
         {
             small = compact;
             selected = focus.ToHashSet();
             Focusable = true;
-            Margin = new Thickness(small ? 12 : 22);
+            Background = Brushes.Transparent;
+            Margin = new Thickness(small ? 12 : 23); // The mini window contributes its own 1 pt border.
             var layout = new DockPanel();
             Children.Add(layout);
-            var title = Ui.Text("暂存舱", small ? 17 : 24, Ui.Ink, true);
-            var subtitle = Ui.Text("D R O P   S P A C E     ·     0 0 2", small ? 9 : 10, Ui.Red, true);
-            var wing = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M 1,3 L 20,10 24,6 28,10 47,3 42,9 31,13 37,13 28,17 24,22 20,17 11,13 17,13 6,9 Z M 20,10 L 18,13 20,17 M 28,10 L 30,13 28,17 M 24,10 L 22,13 24,16 26,13 Z"),
-                Stretch = Stretch.Uniform,
-                Stroke = Ui.Red,
-                StrokeThickness = 1.2,
-                Width = small ? 35 : 45,
-                Height = 35,
-                Margin = new Thickness(2, 0, 9, 0)
-            };
-            var brand = Ui.Row(wing, Ui.Col(title, subtitle));
-            brand.VerticalAlignment = VerticalAlignment.Center;
-            var header = new DockPanel { Margin = new Thickness(0, 0, 0, small ? 10 : 12), Background = Brushes.Transparent };
-            var actions = Ui.Row();
-            DockPanel.SetDock(actions, Dock.Right);
-            header.Children.Add(actions);
-            header.Children.Add(brand);
+            clearSearch = IconButton("xmark", "清除搜索", () => { search.Clear(); search.Focus(); },
+                16, Secondary, Brushes.Transparent, 10);
+            clearGroup = IconButton("xmark", "退出当前资料组", () => { groupName = ""; Refresh(); },
+                16, Secondary, Brushes.Transparent, 10);
+            group = Flat("资料组", () => OpenMenu(group!, Groups()));
+            list = IconButton("list", "列表显示", () => { listMode = !listMode; Refresh(); });
+            var header = Header();
             DockPanel.SetDock(header, Dock.Top);
             layout.Children.Add(header);
-            if (small)
-            {
-                brand.Cursor = Cursors.SizeAll;
-                brand.MouseLeftButtonDown += (_, e) =>
-                {
-                    if (e.LeftButton == MouseButtonState.Pressed) Popup?.DragMove();
-                    e.Handled = true;
-                };
-                Button keep = null!;
-                keep = Tool(pinned ? "已置顶" : "置顶", () =>
-                {
-                    pinned = !pinned;
-                    if (Popup != null) Popup.Topmost = pinned;
-                    keep.Content = pinned ? "已置顶" : "置顶";
-                    keep.Foreground = pinned ? Ui.Red : Ui.Ink;
-                }, "让暂存舱保持在最上层");
-                actions.Children.Add(keep);
-                actions.Children.Add(Tool("⤢", () => Reveal(Ids), "在工作台展开"));
-                actions.Children.Add(Tool("✕", Hide, "收起暂存舱 · Esc"));
-            }
-            else
-            {
-                actions.Children.Add(Tool("打开小舱", Show, "Ctrl + J"));
-                actions.Children.Add(Tool("粘贴", Paste, "Ctrl + V"));
-                actions.Children.Add(Tool("＋ 文件", ChooseFiles, "Ctrl + O", true));
-                actions.Children.Add(Tool("＋ 文件夹", ChooseFolders));
-            }
-            group = MenuButton("所有资料组 ▾", Groups);
-            group.MaxWidth = 130;
-            list = Tool("列表", () => { listMode = !listMode; Refresh(); });
             if (!small)
             {
-                var kind = Ui.Choice(["全部类型", "图片", "文档", "网页", "文字", "文件夹", "已固定"], 0, n =>
-                {
-                    filter = n;
-                    Refresh();
-                });
-                search.ToolTip = "搜索文件名、资料组或文字内容";
-                search.TextChanged += (_, _) => Refresh();
-                var toolbar = Ui.Wrap(Ui.Text("搜索", 13, Ui.Muted), search, kind, group, list,
-                    Tool("重置", () => { groupName = ""; kind.SelectedIndex = 0; search.Clear(); Refresh(); }));
-                toolbar.Margin = new Thickness(2, 0, 0, 9);
+                var toolbar = Toolbar();
                 DockPanel.SetDock(toolbar, Dock.Top);
                 layout.Children.Add(toolbar);
             }
 
-            todo = Tool(small ? "＋ 待办" : "创建待办", MakeTodo);
-            todo.Background = Ui.Pale;
-            todo.Foreground = Ui.Red;
-            codex = Tool(small ? "↗ Codex" : "交给 Codex", () => Handoff(Ids, ""), "先在本机预览，确认后发送", true);
-            organize = MenuButton("整理 ▾", Organize);
-            var commands = Ui.Row(todo, organize, codex, MenuButton("•••", () => Options(), "更多操作"));
-            var footer = new DockPanel { Margin = new Thickness(2, 8, 0, 0) };
+            var footer = new DockPanel { Margin = new Thickness(0, small ? 10 : 16, 0, 0) };
+            int gap = small ? 7 : 9;
+            clearFilter = Ui.Link("清除筛选", ResetFilter);
+            var paste = ActionButton("粘贴", "clipboard", Paste);
+            paste.ToolTip = "从剪贴板添加资料 · Ctrl + V";
+            initial = small ? Spaced(gap, AddItems(), paste) : Spaced(gap, clearFilter, paste);
+            var todo = ActionButton(small ? "待办" : "创建待办", "checklist", MakeTodo);
+            var codex = ActionButton(small ? "Codex" : "交给 Codex", "arrow.up.right", () => Handoff(Ids, ""), true);
+            organize = Flat("整理", () => OpenMenu(organize!, Organize()),
+                Spaced(4, Glyph("chevron.down", 10, Rose), Line("整理", small ? 12 : 13, Rose, true)));
+            organize.Height = small ? 28 : 31;
+            organize.Padding = new Thickness(small ? 7 : 9, 0, small ? 7 : 9, 0);
+            chosen = small ? Spaced(gap, todo, organize, codex) : Spaced(gap,
+                IconButton("trash", "移出暂存舱", Remove), IconButton("stack", "存为资料组", Group), todo, organize, codex);
+            var commands = Ui.Row(initial, chosen);
+            if (small)
+            {
+                var more = More();
+                more.Margin = new Thickness(gap, 0, 0, 0);
+                commands.Children.Add(more);
+            }
             DockPanel.SetDock(commands, Dock.Right);
             footer.Children.Add(commands);
-            count.TextWrapping = TextWrapping.NoWrap;
-            count.TextTrimming = TextTrimming.CharacterEllipsis;
-            footer.Children.Add(count);
+            count = Line("", small ? 12 : 13, Secondary);
+            count.FontWeight = FontWeights.Medium;
+            hint.Margin = new Thickness(9, 0, 0, 0);
+            var information = new DockPanel();
+            information.Children.Add(spinner);
+            information.Children.Add(count);
+            information.Children.Add(hint);
+            footer.Children.Add(information);
             DockPanel.SetDock(footer, Dock.Bottom);
             layout.Children.Add(footer);
 
-            empty = Ui.Col(Ui.Text("将资料拖到这里", small ? 15 : 19, Ui.Red, true),
-                Ui.Text("文件、文件夹、图片、网页或文字", 13, Ui.Muted),
-                Ui.Text("按 Ctrl + V 粘贴，原件保留在原处", 12, Ui.Muted));
-            foreach (TextBlock label in empty.Children)
-            {
-                label.TextAlignment = TextAlignment.Center;
-                label.Margin = new Thickness(0, 3, 0, 3);
-            }
+            logo = Wings(small, true);
+            noMatches = Glyph("magnifyingglass", 26, Ui.Tone("#AAC63349", "#A6FF7A8A"));
+            emptyTitle = Line("把资料拖到这里", small ? 14 : 17, Label, true);
+            emptyHint = Line("图片、文档、链接或文字，也可按 Ctrl + V 粘贴", small ? 11 : 13, Secondary);
+            emptyTitle.Margin = emptyHint.Margin = new Thickness(0, small ? 6 : 10, 0, 0);
+            emptyTitle.TextAlignment = emptyHint.TextAlignment = TextAlignment.Center;
+            empty = Ui.Col(logo, noMatches, emptyTitle, emptyHint);
             empty.HorizontalAlignment = HorizontalAlignment.Center;
             empty.VerticalAlignment = VerticalAlignment.Center;
             empty.IsHitTestVisible = false;
+            showAll = Ui.Link("查看全部资料", ResetFilter);
+            showAll.VerticalAlignment = VerticalAlignment.Bottom;
+            showAll.HorizontalAlignment = HorizontalAlignment.Center;
+            showAll.Margin = new Thickness(0, 0, 0, 21);
 
             var region = new Grid();
-            scroll = Ui.Scroll(tiles);
+            var target = new Grid { Background = Brushes.Transparent };
+            target.Children.Add(tiles);
+            scroll = Ui.Scroll(target);
             scroll.Focusable = false;
-            region.Children.Add(scroll);
+            region.Children.Add(Hatch(small));
             region.Children.Add(empty);
+            region.Children.Add(scroll);
             overlay.Children.Add(marker);
             region.Children.Add(overlay);
+            region.Children.Add(showAll);
             region.Children.Add(toast);
+            dropTarget = new Border
+            {
+                Background = Ui.Tone("#FAFAF8F9", "#FA333233"),
+                CornerRadius = new CornerRadius(22),
+                BorderThickness = new Thickness(1),
+                BorderBrush = Ui.Tone("#30C63349", "#30FF7A8A"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Padding = new Thickness(14, 10, 14, 10),
+                IsHitTestVisible = false,
+                Child = Caption("clipboard", "松开加入暂存舱", 13, Rose, 16, true)
+            };
+            region.Children.Add(dropTarget);
+            rim.RadiusX = rim.RadiusY = small ? 13 : 17;
+            region.Children.Add(rim);
+            surface.CornerRadius = new CornerRadius(rim.RadiusX);
             surface.Child = region;
             layout.Children.Add(surface);
+            if (small) Children.Add(ResizeHandle());
             AllowDrop = true;
             PreviewDragOver += DragOverBoard;
             PreviewDrop += Deposit;
             PreviewDragLeave += (_, _) => ClearDrag();
-            tiles.MouseLeftButtonDown += Press;
+            target.MouseLeftButtonDown += Press;
             tiles.MouseMove += MovePointer;
             tiles.MouseLeftButtonUp += Release;
             tiles.LostMouseCapture += (_, _) => EndPress();
-            tiles.MouseRightButtonUp += (_, e) =>
+            target.MouseRightButtonUp += (_, e) =>
             {
                 Focus();
                 var index = Hit(e.GetPosition(tiles));
@@ -235,9 +202,14 @@ internal static partial class Cargo
         public void Notify(string text)
         {
             var epoch = ++notification;
-            toast.Child = Ui.Text(text, 12, Brushes.White);
-            toast.Visibility = Visibility.Visible;
-            Ui.Later(4400, () => { if (epoch == notification) toast.Visibility = Visibility.Collapsed; });
+            var title = Ui.Text(text, 12, Ui.Tone("#4C4B4B", "#E5E4E4"));
+            title.FontWeight = FontWeights.Medium;
+            title.TextAlignment = TextAlignment.Center;
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            title.MaxHeight = 52;
+            toast.Child = title;
+            toast.Visibility = highlight ? Visibility.Collapsed : Visibility.Visible;
+            Ui.Later(4000, () => { if (epoch == notification) toast.Visibility = Visibility.Collapsed; });
         }
 
         private bool Match(Item i)
@@ -260,88 +232,103 @@ internal static partial class Cargo
 
         public void Refresh()
         {
+            if (origin != null) EndPress();
+            marker.Visibility = Visibility.Hidden;
             if (groupName.Length > 0 && Data.Entries.All(i => i.Group != groupName)) groupName = "";
-            group.Content = Short(groupName.Length == 0 ? "所有资料组" : groupName, 7) + " ▾";
-            list.Content = listMode ? "网格" : "列表";
+            LayoutControls();
             rows = Data.Entries.Where(Match).ToList();
             selected.IntersectWith(rows.Select(i => i.Id));
             tiles.Children.Clear();
             cards.Clear();
             badges.Clear();
             foreach (var i in rows) AddCard(i);
-            empty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Hidden;
-            ((TextBlock)empty.Children[0]).Text = Data.Entries.Count == 0 ? "将资料拖到这里" : "没有符合筛选的资料";
+            ShowDropState(false);
             Fit();
             MarkSelection();
+            ShowProgress();
         }
 
-        private static string Short(string text, int length)
+        public void ShowProgress()
         {
-            if (text.Length <= length) return text;
-            return text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)] + "…";
+            spinner.Visibility = Busy ? Visibility.Visible : Visibility.Collapsed;
+            organize.IsEnabled = !Busy;
         }
+
+        private void ShowDropState(bool active)
+        {
+            highlight = active;
+            var none = rows.Count == 0;
+            var filtered = Filtering;
+            empty.Visibility = none ? Visibility.Visible : Visibility.Collapsed;
+            logo.Visibility = filtered ? Visibility.Collapsed : Visibility.Visible;
+            noMatches.Visibility = filtered ? Visibility.Visible : Visibility.Collapsed;
+            showAll.Visibility = none && filtered && !active ? Visibility.Visible : Visibility.Collapsed;
+            emptyTitle.Text = active ? "松开即可收好" : filtered ? "没有符合条件的资料" : "把资料拖到这里";
+            emptyHint.Text = filtered ? "试试其他关键词或分类" : "图片、文档、链接或文字，也可按 Ctrl + V 粘贴";
+            dropTarget.Visibility = active && !none ? Visibility.Visible : Visibility.Collapsed;
+            if (active) toast.Visibility = Visibility.Collapsed;
+            rim.Stroke = active ? Ui.Tone("#D9C63349", "#D9FF7A8A") : Ui.Tone("#38C63349", "#4FFF7A8A");
+            rim.StrokeThickness = active ? 2 : 1;
+            rim.StrokeDashArray = none ? new DoubleCollection { 5, 4 } : null;
+            surface.Background = active ? Ui.Tone("#15C63349", "#15FF7A8A") : Ui.Tone("#05C63349", "#07FF7A8A");
+        }
+
+        private double Gap => listMode ? 6 : small ? 9 : 13;
 
         private void AddCard(Item item)
         {
-            var picture = TileImage(item, listMode);
-            var name = Ui.Text(item.Kind == Kind.Link ? Path.GetFileNameWithoutExtension(item.Name) : item.Name,
-                listMode ? 14 : small ? 11.5 : 12, Ui.Ink, true);
-            name.TextWrapping = TextWrapping.NoWrap;
-            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            string title = item.Kind is Kind.Link or Kind.Text ? Path.GetFileNameWithoutExtension(item.Name) : item.Name;
+            var name = Middle(title, listMode ? 13 : small ? 11 : 12, Label, FontWeights.Medium);
+            var picture = TileImage(item, listMode, small);
             var body = new DockPanel();
             if (listMode)
             {
-                picture.Width = 52;
-                picture.Margin = new Thickness(0, 0, 12, 0);
+                picture.Width = picture.Height = 35;
+                picture.Margin = new Thickness(7, 0, 12, 0);
                 body.Children.Add(picture);
-                var detail = Ui.Text($"{item.Label}   ·   {item.Created.ToLocalTime():MM/dd HH:mm}" +
-                    (item.Group.Length == 0 ? "" : "   ·   " + item.Group), 11, Ui.Muted);
-                detail.TextTrimming = TextTrimming.CharacterEllipsis;
-                detail.TextWrapping = TextWrapping.NoWrap;
-                body.Children.Add(Ui.Col(name, detail));
+                var detail = Middle(item.Group.Length == 0 ? item.Label : item.Group, 11, Secondary, FontWeights.Normal);
+                detail.TextAlignment = TextAlignment.Right;
+                detail.Width = 90;
+                detail.Margin = new Thickness(12, 0, 54, 0);
+                DockPanel.SetDock(detail, Dock.Right);
+                body.Children.Add(detail);
+                body.Children.Add(name);
             }
             else
             {
+                body.Margin = new Thickness(6);
+                name.Height = small ? 17 : 20;
                 name.TextAlignment = TextAlignment.Center;
-                name.Margin = new Thickness(0, 5, 0, 0);
+                name.Margin = new Thickness(-1.5, small ? 3 : 6, -1.5, 0);
+                name.RenderTransform = new TranslateTransform(0, small ? 1.8 : 1);
                 DockPanel.SetDock(name, Dock.Bottom);
                 body.Children.Add(name);
                 body.Children.Add(picture);
             }
             var contents = new Grid();
             contents.Children.Add(body);
-            var tick = Ui.Text("✓", 11, Brushes.White, true);
-            tick.HorizontalAlignment = HorizontalAlignment.Center;
             var badge = new Border
             {
-                Child = tick,
-                Background = Ui.Red,
+                Child = Glyph("checkmark", 10, Brushes.White),
+                Background = DiskFill,
                 CornerRadius = new CornerRadius(10),
                 BorderBrush = Brushes.White,
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top,
-                Width = 19,
-                Height = 19,
-                Margin = new Thickness(0, -3, -3, 0)
+                VerticalAlignment = listMode ? VerticalAlignment.Center : VerticalAlignment.Top,
+                Width = 18,
+                Height = 18,
+                Margin = new Thickness(0, listMode ? 0 : 4, 4, 0)
             };
             contents.Children.Add(badge);
             badges.Add(badge);
-            if (item.Pinned)
-            {
-                var pin = Ui.Text("★", 13, Ui.Red);
-                pin.HorizontalAlignment = HorizontalAlignment.Left;
-                pin.VerticalAlignment = VerticalAlignment.Top;
-                contents.Children.Add(pin);
-            }
             var tile = new Border
             {
-                Background = Brushes.White,
+                Background = CardFill,
                 Child = contents,
-                Padding = new Thickness(small ? 5 : 7),
-                Margin = new Thickness(4),
-                BorderThickness = new Thickness(1.5),
-                CornerRadius = new CornerRadius(12),
+                Margin = new Thickness(Gap / 2),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(listMode ? 9 : 12),
                 ToolTip = item.Name + (item.Group.Length == 0 ? "" : "\n资料组 · " + item.Group) +
                     (item.Pinned ? "\n已固定" : "") + "\n双击打开 · 空格预览"
             };
@@ -352,25 +339,44 @@ internal static partial class Cargo
         private void Fit()
         {
             var width = scroll.ViewportWidth;
-            if (width <= 0 || double.IsNaN(width)) return;
-            columns = listMode ? 1 : Math.Max(1, (int)(width / (small ? 88 : 119)));
-            tiles.ItemWidth = Math.Max(1, Math.Floor(width / columns * 10) / 10 - .1);
-            tiles.ItemHeight = listMode ? 69 : small ? 98 : 130;
-            tiles.MinHeight = Math.Max(0, scroll.ViewportHeight - 1);
+            if (width <= 0 || !double.IsFinite(width)) return;
+            var gap = Gap;
+            var pad = small ? 11 : 15;
+            var unit = small ? 76 : 114;
+            columns = listMode ? 1 : Math.Max(1, (int)((width - 2 * pad + gap) / (unit + gap)));
+            var step = Math.Max(1, Math.Floor((width - 2 * pad + gap) / columns));
+            var marginX = Math.Max(0, (width - step * columns) / 2 - .25);
+            var marginY = pad - gap / 2;
+            tiles.Margin = new Thickness(marginX, marginY, marginX, marginY);
+            tiles.ItemWidth = step;
+            tiles.ItemHeight = (listMode ? 47 : small ? 90 : 120) + gap;
+            tiles.MinHeight = Math.Max(0, scroll.ViewportHeight - 2 * marginY - 1);
         }
 
         private void MarkSelection()
         {
             for (var n = 0; n < rows.Count; n++)
             {
-                var chosen = selected.Contains(rows[n].Id);
-                cards[n].BorderBrush = chosen ? Ui.Red : Ui.Brush("#EBE2E3");
-                cards[n].Background = chosen ? Ui.Pale : Brushes.White;
-                badges[n].Visibility = chosen ? Visibility.Visible : Visibility.Hidden;
+                var active = selected.Contains(rows[n].Id);
+                var card = cards[n];
+                card.BorderBrush = active ? Accent : Ui.Tone("#E7E6E6", "#444444");
+                card.Background = active ? Ui.Tone("#FAECEE", "#443739") : CardFill;
+                card.BorderThickness = new Thickness(active ? 1.55 : .85);
+                ((Grid)card.Child).Margin = new Thickness(active ? -.55 : .15);
+                var badge = badges[n];
+                badge.Visibility = active || rows[n].Pinned ? Visibility.Visible : Visibility.Hidden;
+                if (rows[n].Pinned)
+                {
+                    badge.Background = active ? DiskFill : Ui.Tone("#FFFFFF", "#EDFFFFFF");
+                    badge.Child = Glyph(active ? "checkmark" : "pin.fill", 10, active ? Brushes.White : PrimaryFill);
+                }
             }
-            todo.IsEnabled = codex.IsEnabled = organize.IsEnabled = selected.Count > 0;
-            count.Text = (selected.Count > 0 ? $"已选 {selected.Count} 件" : $"共 {rows.Count} 件")
-                + (small ? "" : "    ·    拖动空白处框选，空格预览");
+            bool any = selected.Count > 0;
+            initial.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
+            chosen.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+            clearFilter.Visibility = Filtering ? Visibility.Visible : Visibility.Collapsed;
+            count.Text = any ? $"已选 {selected.Count} 件" : $"{rows.Count} 件";
+            hint.Visibility = small || any || rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void RevealSelection()
@@ -495,7 +501,7 @@ internal static partial class Cargo
         {
             e.Effects = e.AllowedEffects & DragDropEffects.Copy;
             e.Handled = true;
-            if (dragging == null) { surface.BorderBrush = Ui.Red; return; }
+            if (dragging == null) { if (!highlight) ShowDropState(true); return; }
             AutoScroll(e.GetPosition(scroll));
             var point = e.GetPosition(tiles);
             insertion = rows.Count;
@@ -523,7 +529,7 @@ internal static partial class Cargo
                 selected = ids;
                 Change(() => Data.Reorder(ids, next?.Id));
             }
-            else Cargo.Drop(e.Data);
+            else { if (Filtering) ResetFilter(); Cargo.Drop(e.Data); }
             ClearDrag();
         }
 
@@ -531,7 +537,7 @@ internal static partial class Cargo
         {
             insertion = -1;
             marker.Visibility = Visibility.Hidden;
-            surface.BorderBrush = Ui.Brush("#F2D4D7");
+            if (highlight) ShowDropState(false);
         }
     }
 }

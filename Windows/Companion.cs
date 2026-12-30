@@ -250,7 +250,7 @@ internal static partial class Hub
              (!Sound.Focusing || p.Key is "pat" or "wink" or "shy" or "nod" or "tilt")).ToArray();
         var chosen = pool.Length > 0 ? pool[random.Next(pool.Length)] : options[random.Next(options.Count)];
         previous = chosen.Text;
-        if (animate && !playlist && action != "lifted") Play(chosen.Key, request != null);
+        if (animate && !playlist && action != "lifted") Play(request == "hello" && chosen.Key == "pat" ? "shy" : chosen.Key, request != null);
         Say(chosen.Text.Replace("{name}", O.Mode == 0 ? "Darling" : PetName).Replace("{time}", time) + suffix, link);
     }
     public static void OnChatReply(string text)

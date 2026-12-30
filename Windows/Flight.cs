@@ -146,7 +146,7 @@ internal static partial class Hub
             flight.Show(); FollowDesktop(flight);
         }
         lastFlight = Time;
-        frames!.Interval = TimeSpan.FromMilliseconds(24);
+        StartAnimation();
         pet.Hide(); badge?.Hide(); bubble?.Hide();
     }
     static void StepFlight()

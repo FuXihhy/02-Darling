@@ -47,7 +47,8 @@ internal static class Program
     public static int Main(string[] args)
     {
         bool smoke = args.Contains("--smoke-test");
-        bool test = smoke || args.Contains("--self-test");
+        bool live = args.Contains("--desktop-test");
+        bool test = smoke || live || args.Contains("--self-test");
         if (test)
         {
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
@@ -56,7 +57,10 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         try
         {
+            RegisterAppearance(app.Resources);
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Darling;component/Theme.xaml", UriKind.Relative) });
+            RegisterChrome();
+            if (live) return Hub.DesktopTest();
             if (smoke) return Hub.Smoke();
             if (test) return Hub.Verify(args.Contains("--render"));
             using var single = new Mutex(true, @"Local\Darling.02.Windows", out bool created);
@@ -86,13 +90,13 @@ internal static partial class Hub
 {
     public static Options O { get; private set; } = new();
     static readonly string[] pages = { "我的 02", "项目动态", "待办清单", "日历", "备忘录", "暂存舱", "设置" };
-    static readonly string[] glyphs = { "\uEB51", "\uE9D9", "\uE9D5", "\uE787", "\uE70B", "\uE7B8", "\uE713" };
+    static readonly string[] glyphs = ["heart", "waveform.path.ecg", "checklist", "calendar", "book.closed", "shippingbox", "gearshape"];
     static readonly Dictionary<string, Button> nav = new();
     static readonly Border pageHost = new();
     static string current = "我的 02";
     static Forms.NotifyIcon? tray;
     static Button focusButton = null!, soundButton = null!, resumeButton = null!, transferButton = null!;
-    static DispatcherTimer? pulse, frames, saveDelay;
+    static DispatcherTimer? pulse, levelTimer, saveDelay;
     static bool quitting;
     static DateTime cleanupAt = DateTime.MinValue;
     static int seconds;
@@ -137,43 +141,48 @@ internal static partial class Hub
         {
             Title = "02 · Darling",
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
-            Width = Math.Min(1060, area.Width),
-            Height = Math.Min(740, area.Height),
-            MinWidth = Math.Min(890, area.Width),
-            MinHeight = Math.Min(590, area.Height)
+            Width = Math.Min(942, area.Width),
+            Height = Math.Min(654, area.Height),
+            MinWidth = Math.Min(850, area.Width),
+            MinHeight = Math.Min(601, area.Height)
         };
         Application.Current.MainWindow = Main;
-        var brand = Text("♥ Darling", 23, Red, true); brand.TextWrapping = TextWrapping.NoWrap;
-        brand.FontFamily = new FontFamily("Georgia"); brand.FontStyle = FontStyles.Italic;
-        var mark = Text("C O D E    ·    0 0 2", 10, Muted, true);
-        mark.Margin = new Thickness(2, 5, 0, 0);
-        var header = Col(brand, mark); header.Margin = new Thickness(12, 10, 0, 30);
-        var sidebar = new DockPanel { Margin = new Thickness(13, 18, 13, 14) };
+        var brand = Text("Darling", 24, Ink, true);
+        brand.FontFamily = new FontFamily("Georgia"); brand.FontStyle = FontStyles.Italic; brand.FontWeight = FontWeights.Bold;
+        brand.Margin = new Thickness(8, 0, 0, 0);
+        var mark = Text("C O D E   ·   0 0 2", 10.5, Muted, true);
+        mark.FontFamily = new FontFamily("Consolas"); mark.Margin = new Thickness(0, 3, 0, 0);
+        var header = Col(Row(Icon("heart.fill", 16, Red), brand), mark);
+        header.Margin = new Thickness(12, 16, 0, 29);
+        var sidebar = new DockPanel { Margin = new Thickness(14, 18, 14, 18) };
         var links = Col(header);
         var footer = Col();
         foreach (var (name, i) in pages.Select((name, i) => (name, i)))
         {
-            var icon = Text(glyphs[i], 17); icon.FontFamily = new FontFamily("Segoe MDL2 Assets"); icon.Width = 32;
-            var label = Text(name, 14);
-            var button = Btn("", () => Go(name)); button.Content = Row(icon, label);
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            button.Height = 41; button.Padding = new Thickness(13, 0, 0, 0);
+            var button = Link("", () => Go(name)); button.Tag = glyphs[i];
+            System.Windows.Automation.AutomationProperties.SetName(button, name);
+            button.Height = 38; button.Margin = new Thickness(0, 2.5, 0, 2.5);
+            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.VerticalContentAlignment = VerticalAlignment.Stretch;
             nav.Add(name, button);
-            if (i == 2) links.Children.Add(new Separator { Margin = new Thickness(8, 9, 8, 9), Opacity = .25 });
+            if (i == 2) links.Children.Add(Rule(10, 6));
             if (i < 6) links.Children.Add(button);
         }
-        soundButton = Btn("声音", Sound.Open); focusButton = Btn("专注", Sound.Focus);
-        foreach (var b in new[] { soundButton, focusButton }) { b.FontSize = 13; b.Padding = new Thickness(7); b.MinWidth = 56; }
+        soundButton = Link("", Sound.Open); focusButton = Link("", Sound.Focus);
+        foreach (var b in new[] { soundButton, focusButton }) { b.Height = 28; b.Margin = new Thickness(5, 0, 5, 0); }
+        UpdateFoot();
         resumeButton = Btn("结束演示隐藏", () => Present(false), true);
         resumeButton.Visibility = Visibility.Collapsed;
-        transferButton = Btn("", Cargo.ReturnToTransfer);
+        transferButton = Link("", Cargo.ReturnToTransfer);
         transferButton.Visibility = Visibility.Collapsed;
         footer.Children.Add(transferButton); footer.Children.Add(resumeButton); footer.Children.Add(nav["设置"]);
-        footer.Children.Add(new Separator { Margin = new Thickness(9), Opacity = .3 });
-        var tools = Row(soundButton, focusButton); tools.HorizontalAlignment = HorizontalAlignment.Center; footer.Children.Add(tools);
+        footer.Children.Add(Rule(0, 12));
+        focusButton.HorizontalAlignment = HorizontalAlignment.Right;
+        soundButton.HorizontalAlignment = HorizontalAlignment.Left;
+        footer.Children.Add(Beside(soundButton, focusButton));
         DockPanel.SetDock(footer, Dock.Bottom); sidebar.Children.Add(footer); sidebar.Children.Add(links);
         var root = new DockPanel { Background = Paper };
-        var rail = new Border { Child = sidebar, Width = 182, Background = Brush("#F7F3EF"), BorderBrush = Brush("#EAE3DE"), BorderThickness = new Thickness(0, 0, 1, 0) };
+        var rail = new Border { Child = sidebar, Width = 180, Background = Tone("#F7F4F0", "#252226"), BorderBrush = Tone("#C9C6C5", "#464249"), BorderThickness = new Thickness(0, 0, 1, 0) };
         DockPanel.SetDock(rail, Dock.Left);
         root.Children.Add(rail); root.Children.Add(pageHost); pageHost.ClipToBounds = true;
         Main.Content = root;
@@ -195,17 +204,30 @@ internal static partial class Hub
         var handle = new WindowInteropHelper(Main).EnsureHandle();
         HwndSource.FromHwnd(handle)?.AddHook(HotKey);
     }
+    static Border Rule(double x = 0, double y = 0) => new() { Height = 1, Margin = new Thickness(x, y, x, y), Background = Tone("#21000000", "#29FFFFFF") };
+    internal static Button SoundAnchor(bool focus) => focus ? focusButton : soundButton;
+    static void UpdateFoot()
+    {
+        void Assign(Button b, string key, string title)
+        {
+            if (b.Tag as string == key + title) return;
+            b.Tag = key + title;
+            b.Content = Caption(key, title, 14, Ink, 12);
+            System.Windows.Automation.AutomationProperties.SetName(b, title);
+        }
+        Assign(soundButton, Sound.Playing ? "waveform" : "headphones", Sound.Playing ? "播放中" : "声音");
+        Assign(focusButton, Sound.Label == "已完成" ? "checkmark.circle" : !Sound.Focusing && Sound.Label != "专注" ? "pause.circle" : "timer", Sound.Label);
+    }
     static void Navigate(string page)
     {
         current = page;
-        foreach (var pair in nav)
+        foreach (var (name, button) in nav)
         {
-            bool sel = pair.Key == page;
-            pair.Value.Background = sel ? Brush("#F5DEDE") : Brushes.Transparent;
-            foreach (TextBlock t in ((StackPanel)pair.Value.Content).Children)
-            {
-                t.Foreground = sel ? Red : Ink; t.FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal;
-            }
+            bool sel = name == page;
+            var color = sel ? (Dark ? Ink : Red) : Tone("#414041", "#DAD6DD");
+            var icon = Icon((string)button.Tag, 18, color);
+            icon.Margin = new Thickness(13, 0, 12, 0);
+            button.Content = new Border { Child = Row(icon, Text(name, 14, color, sel)), CornerRadius = new CornerRadius(10), Background = sel ? Tone("#F2E1DF", "#6D2A37") : Brushes.Transparent };
         }
         preview = null;
         pageHost.Child = page switch
@@ -225,6 +247,7 @@ internal static partial class Hub
         CloseOrbit();
         Navigate(page);
         if (!Main.IsVisible) Main.Show();
+        if (!Testing) StartAnimation();
         if (Main.WindowState == WindowState.Minimized) Main.WindowState = WindowState.Normal;
         if (!Testing) { FollowDesktop(Main, true); Main.Activate(); }
     }
@@ -254,7 +277,9 @@ internal static partial class Hub
         });
         SystemEvents.DisplaySettingsChanged += (_, _) => Main.Dispatcher.BeginInvoke(() => Position(false));
         if (!background) Go("我的 02");
-        frames = Every(33, Frame); pulse = Every(1000, Tick); Tick();
+        pulse = Every(1000, Tick);
+        levelTimer = Every(200, MaintainLevel);
+        Tick(); StartAnimation();
     }
     static void Tick()
     {
@@ -264,7 +289,7 @@ internal static partial class Hub
         if (DateTime.UtcNow >= cleanupAt) { cleanupAt = DateTime.UtcNow.AddHours(1); Cargo.Cleanup(); }
         transferButton.Content = Cargo.TransferLabel;
         transferButton.Visibility = Cargo.TransferLabel == null ? Visibility.Collapsed : Visibility.Visible;
-        Sound.Tick(); focusButton.Content = Sound.Label; soundButton.Content = Sound.Playing ? "播放中" : "声音";
+        Sound.Tick(); UpdateFoot();
         SyncPet(); Proactive();
     }
     static void Present(bool hidden)
@@ -280,7 +305,7 @@ internal static partial class Hub
     {
         if (finished) return;
         Save("desktop.json", O); Planner.Shutdown();
-        frames?.Stop(); pulse?.Stop(); saveDelay?.Stop();
+        StopAnimation(); levelTimer?.Stop(); pulse?.Stop(); saveDelay?.Stop();
         Unregister(); tray?.Dispose(); Sound.Stop();
         Connect.Shutdown();
         finished = true;

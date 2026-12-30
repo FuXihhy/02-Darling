@@ -27,11 +27,31 @@ internal static partial class Planner
         }
         static void Click(DependencyObject root, string title)
         {
-            var button = Elements<Button>(root).Single(b => b.Content as string == title);
+            var button = Elements<Button>(root).Single(b => b.Content as string == title || b.Tag as string == title);
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 
+        static double Contrast(Color first, Color second)
+        {
+            // ScRGB channels are already linear.
+            static double Luminance(Color color) => .2126 * color.ScR + .7152 * color.ScG + .0722 * color.ScB;
+            double a = Luminance(first), b = Luminance(second);
+            return (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
+        }
+
         // Exercise the real WPF controls with no mouse, clipboard, or notifications.
+        string[] expectedPapers = Ui.Dark
+            ? ["#35232A", "#1D2A38", "#1B302D", "#35291F"]
+            : ["#FFF2ED", "#EDF7FF", "#EBFAF3", "#FFF3D9"];
+        for (int style = 0; style < expectedPapers.Length; style++)
+        {
+            var page = Paper(new Note { Paper = style }, null, false);
+            var expected = Ui.Brush(expectedPapers[style]).Color;
+            Check(page.Background is SolidColorBrush sheet && sheet.Color == expected,
+                $"paper {style} palette");
+            Check(Elements<TextBox>(page).Single().Foreground is SolidColorBrush ink
+                && Contrast(expected, ink.Color) >= 4.5 && Contrast(expected, Ui.Brush(InkColors[style]).Color) >= 4.5, $"paper {style} text contrast");
+        }
         hidden = true;
         Sticky();
         Sticky();
@@ -84,6 +104,41 @@ internal static partial class Planner
         Check(activeDate.Day == 29, "short month");
         ChangePage(1);
         Check(activeDate.Day == 31, "preferred day");
+        var selected = new DateTime(2024, 1, 31);
+        var dates = DateChooser(selected, when => selected = when);
+        Click(dates, "下一页");
+        Click(dates, "下一页");
+        Check(selected == new DateTime(2024, 3, 31), "calendar chooser restores preferred date");
+        Click(dates, "  一周后  ");
+        Check(selected == new DateTime(2024, 4, 7), "calendar shortcut uses selection");
+        DateTime? instant = new DateTime(2026, 12, 31, 23, 50, 0);
+        var clock = TimeChooser(instant.Value, when => instant = when);
+        Click(clock, "+15 分");
+        Check(instant == new DateTime(2027, 1, 1, 0, 5, 0), "time chooser crosses midnight");
+        Click(clock, "−15 分");
+        Check(instant == new DateTime(2026, 12, 31, 23, 50, 0), "time chooser rewinds date");
+        HashSet<int> leads = [37, 0];
+        var choices = ReminderChoices(leads, updated => leads = updated, m => m >= 60);
+        Click(choices, "5 分");
+        Click(choices, "37 分 ×");
+        Check(leads.SetEquals([0, 5]) && !Elements<Button>(choices).Single(b => b.Tag as string == "1 小时").IsEnabled,
+            "multi-select reminders, custom removal and elapsed presets");
+        var future = DateTime.Now.AddHours(2);
+        Check(!AddReminder("", "", future, [0]) && !AddReminder("无效链接", "javascript:void(0)", future, [0]) &&
+            !AddReminder("过期", null, future, [1440]), "reject invalid quick reminders");
+        Check(AddReminder("项目提醒", "codex://threads/sample", future, [0, 5, 1440]) &&
+            book.Events.Single().Offsets.SetEquals([0, 5]), "quick reminder retains future offsets");
+        var sample = book.Events.Single();
+        var alert = new Notice(sample.Start, DateTime.UtcNow, 5, false);
+        sample.Pending.Add(alert);
+        var card = ReminderCard([(sample, alert)]);
+        Layout(card);
+        Click(card, "5 分钟后");
+        Check(sample.Pending.Single().SnoozeUtc.HasValue && !sample.IsDone(sample.Start), "reminder snooze keeps calendar item open");
+        Click(ReminderCard([(sample, sample.Pending.Single())]), "知道了");
+        Check(sample.Pending.Count == 0 && !sample.IsDone(sample.Start), "acknowledgement only clears notice");
+        book.Events.Clear();
+        foreach (int motif in Enumerable.Range(0, 4)) Layout(PaperStyles(motif, _ => { }));
         var monthly = new Entry { Start = activeDate, Cycle = 4 };
         Check(monthly.Next(activeDate.AddDays(1)) == new DateTime(2024, 5, 31), "31st skips April");
         var weekly = new Entry();
@@ -91,6 +146,64 @@ internal static partial class Planner
         Check(weekly.Start.Day == 9 && weekly.Next(weekly.Start).Hour == 9, "weekend start, all day");
 
         var utc = day.ToUniversalTime();
+        // Build 42, M04. A deadline may have passed since the most recent poll.
+        // Test both the running session and a fresh copy read from the on-disk store.
+        foreach (int delta in new[] { -1, 0, 60 })
+        {
+            var eventItem = new Entry { Title = "提前完成", Start = day, SinceUtc = utc.AddMinutes(-10) };
+            book = new Book { Events = [eventItem] };
+            eventItem.Toggle(day, utc.AddMinutes(-5));
+            var poll = utc.AddSeconds(delta);
+            bool changed = eventItem.Collect(poll, null, false);
+            Check(changed == (delta >= 0) && eventItem.Pending.Count == 0, $"completed poll at {delta}s");
+            if (delta >= 0)
+            {
+                Check(Save(), "save completed deadline");
+                var saved = Read().Events.Single();
+                Check(saved.Delivered.SetEquals([Token(day, 0)]) && saved.SinceUtc == poll, "persist completed receipt");
+            }
+            eventItem.Toggle(day, utc.AddSeconds(61));
+            Check(Save(), "save reopened deadline");
+            var reboot = Read().Events.Single();
+            eventItem.Collect(utc.AddMinutes(2), poll, false);
+            reboot.Collect(utc.AddMinutes(2), null, true);
+            Check(!reboot.IsDone(day) && eventItem.Pending.Count == 0 && reboot.Pending.Count == 0,
+                $"reopen between polls at {delta}s must not replay");
+        }
+        var daily = new Entry
+        {
+            Title = "每日练习",
+            Start = day,
+            SinceUtc = utc.AddHours(-1),
+            Cycle = 1,
+            Offsets = [0, 37]
+        };
+        var tomorrow = day.AddDays(1);
+        var nextUtc = tomorrow.ToUniversalTime();
+        daily.Toggle(tomorrow, utc.AddMinutes(-40));
+        daily.Toggle(tomorrow, nextUtc.AddMinutes(-36));
+        Check(daily.Delivered.SetEquals([Token(tomorrow, 37)]) && daily.SinceUtc == utc.AddHours(-1),
+            "reopen consumes only the elapsed lead of its own occurrence");
+        book = new Book { Events = [daily] };
+        Check(Save(), "save partially elapsed series");
+        daily = Read().Events.Single();
+        daily.Collect(nextUtc.AddMinutes(-35), null, true);
+        Check(daily.Pending.Count == 1 && daily.Pending[0].When == day && daily.Pending[0].Missed,
+            "recover genuinely missed earlier day");
+        daily.Pending.Clear();
+        daily.Collect(nextUtc, nextUtc.AddMinutes(-35), false);
+        Check(daily.Pending.Single().When == tomorrow && daily.Pending.Single().Lead == 0,
+            "reopened recurrence keeps on-time reminder");
+        daily.Pending.Clear();
+        daily.Collect(day.AddDays(2).ToUniversalTime().AddMinutes(-37), nextUtc, false);
+        Check(daily.Pending.Single().When == day.AddDays(2) && daily.Pending.Single().Lead == 37,
+            "next recurrence keeps advance reminder");
+        var boundary = new Entry { Title = "边界", Start = day, SinceUtc = utc.AddHours(-1), Offsets = [0, 5] };
+        boundary.Toggle(day, utc.AddMinutes(-10));
+        boundary.Toggle(day, utc.AddMinutes(-5));
+        Check(boundary.Delivered.SetEquals([Token(day, 5)]) && boundary.Collect(utc, null, false) &&
+            boundary.Pending.Single().Lead == 0, "exact reopening deadline consumes only elapsed offsets");
+
         var series = new Entry { Start = day, Cycle = 1, SinceUtc = utc.AddHours(-25), Offsets = [0, 15, 1440], Title = "多日提醒" };
         var wake = utc.AddDays(2).AddMinutes(90);
         Check(series.Collect(wake, null, true) && series.Pending.Count == 4 && series.Delivered.Count == 10
@@ -124,6 +237,55 @@ internal static partial class Planner
         Check(!book.Events[1].Collect(utc.AddMinutes(10), null, true) && book.Events[1].Pending.Count == 0,
             "reopening a completed event after trigger must not replay on restart");
 
+        // Build 42, M03. Retain the original task ID across detached/reloaded objects.
+        // A task with a newer schedule must not be stolen by a same-title restoration.
+        var originalBook = book;
+        book = new Book();
+        var undoSource = new Note { Text = "复核材料" };
+        var scheduled = new Entry { Title = undoSource.Title, Start = day, Task = true, NoteId = undoSource.Id, Offsets = [] };
+        book.Notes.Add(undoSource);
+        Attach(scheduled);
+        var checkList = book.Tasks.Single();
+        var taskId = checkList.Id;
+        var attachmentId = Guid.NewGuid();
+        var child = new Row { Title = "核对附件" };
+        checkList.Cargo.Add(attachmentId);
+        checkList.Steps.Add(child);
+        RemoveNote(undoSource);
+        book = Read();
+        Check(book.Tasks.Single().EventId == null && ProtectedIds().Contains(attachmentId), "detached checklist is protected");
+        UndoNote();
+        book = Read();
+        Check(book.Tasks.Count == 1 && book.Tasks[0].Id == taskId && book.Tasks[0].EventId == scheduled.Id &&
+            book.Tasks[0].Steps.Single().Id == child.Id && book.Tasks[0].Cargo.SequenceEqual([attachmentId]),
+            "undo after deferred sync reuses checklist, child and cargo");
+        var originalTask = book.Tasks.Single();
+        var originalEvent = book.Events.Single();
+        originalEvent.Toggle(day, utc.AddMinutes(-20));
+        Check(originalTask.Checked, "restored event updates task");
+        ToggleItem(originalTask);
+        Check(!originalEvent.IsDone(day) && !Read().Events.Single().IsDone(day), "restored task reopens event");
+        Remember("", null);
+        RemoveNote(book.Notes.Single());
+        var replacement = new Entry { Title = scheduled.Title, Start = day, Task = true, Offsets = [] };
+        Attach(replacement, originalTask);
+        UndoNote();
+        book = Read();
+        Check(book.Tasks.Count == 2 && book.Tasks.Count(t => t.EventId == scheduled.Id) == 1 &&
+            book.Tasks.Single(t => t.Id == taskId) is { } kept && kept.EventId == replacement.Id &&
+            kept.Cargo.SequenceEqual([attachmentId]) && kept.Steps.Single().Id == child.Id,
+            "undo must not replace newer link or merge equal titles");
+        var restored = book.Tasks.Single(t => t.EventId == scheduled.Id);
+        RemoveNote(book.Notes.Single());
+        var changedMind = new Entry { Title = scheduled.Title, Start = day, Task = true, Offsets = [] };
+        Attach(changedMind, restored);
+        Detach(changedMind);
+        UndoNote();
+        var afterChange = Read();
+        Check(afterChange.Tasks.Single(t => t.Id == restored.Id).EventId == null &&
+            afterChange.Tasks.Count(t => t.EventId == scheduled.Id) == 1,
+            "undo does not reclaim a task after explicit scheduling changes");
+        book = originalBook;
         var note = new Note { Text = " \n  阅读笔记  \n补上笔记", Link = "https://example.org" };
         var linked = new Entry { Title = note.Title, NoteId = note.Id, Task = true, Start = day };
         book.Notes.Add(note);

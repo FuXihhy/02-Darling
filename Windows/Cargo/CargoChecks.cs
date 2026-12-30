@@ -115,7 +115,13 @@ internal static partial class Cargo
         using (var zip = ZipFile.OpenRead(Output(ExportKind.Zip, original, folder)))
             Require(zip.Entries.Count == 2, "ZIP");
         Require(File.ReadAllText(Output(ExportKind.Markdown, link, note)).Contains(note.Text!), "Markdown");
+        File.WriteAllText(local.Local(note), "external change");
+        File.WriteAllText(local.Local(link), "different url");
         var package = Output(ExportKind.Task, folder, link, note);
+        Require(File.ReadAllText(Path.Combine(package, "资料", "003", note.Name)) == Payload(note)
+            && File.ReadAllText(Path.Combine(package, "资料", "002", link.Name)) == Payload(link), "preview payload equals attachments");
+        File.WriteAllText(local.Local(note), Payload(note));
+        File.WriteAllText(local.Local(link), Payload(link));
         Require(File.Exists(Path.Combine(package, "资料", "001", folder.Name, "说明.md")) &&
             !File.ReadAllText(Path.Combine(package, "任务说明.md")).Contains(root), "portable task package");
         Reject(() => Export(local, [folder], ExportKind.Task, local.Root), "export to self");
@@ -181,7 +187,33 @@ internal static partial class Cargo
             Data.Collect(new Input(Text: "https://example.org/course")),
             Data.Collect(new Input(Text: "最后一页要补上实验误差和参考文献。"))]);
         Board.TestSelection();
+        Transfer.CheckBackground();
         Console.WriteLine("PASS Cargo · copies / reorder / protected undo / 12 exports / Codex preview / task parser");
+    }
+
+    private sealed partial class Transfer
+    {
+        public static void CheckBackground()
+        {
+            var note = Data.Entries.First(i => i.Kind == Kind.Text);
+            var t = new Transfer([note], "检查预览", null);
+            Require(PreviewIds.Contains(note.Id), "foreground preview protected");
+            t.background = true;
+            t.ReleasePreview();
+            Require(!PreviewIds.Contains(note.Id) && t.items.Count == 0, "finished preview released");
+            Data.Edit(note, "newly edited");
+            Require(t.RestoreItems() && t.items.Single().Text == "newly edited" && PreviewIds.Contains(note.Id), "retry reloads edited copy");
+            t.background = true; t.ReleasePreview();
+            var now = DateTime.UtcNow;
+            Data.Remove([note.Id], [], now);
+            Require(!t.RestoreItems() && !t.send.IsEnabled && !t.pack.IsEnabled, "missing attachment blocks retry");
+            Data.Undo(now);
+            Require(t.RestoreItems(), "restored copy permits retry");
+            t.Window.Close();
+            Require(!PreviewIds.Contains(note.Id), "closed preview released");
+            Data.Edit(Data.Entries.Single(i => i.Id == note.Id), note.Text!);
+            Drafts.Clear();
+        }
     }
 
     private sealed partial class Board
@@ -190,9 +222,18 @@ internal static partial class Cargo
         {
             var b = new Board(true, []);
             b.Refresh();
+            b.Measure(new Size(406, 362));
+            b.Arrange(new Rect(0, 0, 406, 362));
+            b.UpdateLayout();
+            b.Fit();
+            Require(b.columns == 4 && b.tiles.ItemHeight == 99, "compact four-column grid");
+            b.ShowDropState(true);
+            Require(b.dropTarget.Visibility == Visibility.Visible, "external drop overlay");
+            b.ShowDropState(false);
             b.Pick(0, ModifierKeys.None);
             b.Pick(1, ModifierKeys.Control);
-            Require(b.selected.Count == 2, "Ctrl selection");
+            Require(b.selected.Count == 2 && b.chosen.Visibility == Visibility.Visible &&
+                b.initial.Visibility == Visibility.Collapsed, "Ctrl selection and contextual tools");
             b.Pick(3, ModifierKeys.Shift);
             Require(b.Ids.SequenceEqual(Data.Entries.Skip(1).Take(3).Select(i => i.Id)), "Shift selection");
             var full = new Board(false, b.Ids);
@@ -201,6 +242,9 @@ internal static partial class Cargo
             full.filter = 1;
             full.Refresh();
             Require(full.rows.Count == 1 && full.selected.Count == 0, "hide filtered items from actions");
+            b.listMode = true;
+            b.Refresh();
+            Require(b.columns == 1 && b.tiles.ItemHeight == 53 && b.selected.Count == 3, "list preserves selection");
         }
     }
 }

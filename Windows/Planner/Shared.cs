@@ -8,7 +8,9 @@ namespace Darling;
 
 internal static partial class Planner
 {
-    private static readonly string[] CategoryColors = ["#C83F50", "#B26921", "#128273", "#6354B7"];
+    private static readonly string[] CategoryColors = Ui.Dark
+        ? ["#C83F50", "#FF9F0A", "#40C8E0", "#5E5CE6"]
+        : ["#C83F50", "#FF9500", "#30B0C7", "#5856D6"];
     private static SolidColorBrush ColorOf(Entry e) => Ui.Brush(CategoryColors[e.Category]);
     private static TextBlock Label(string text) => new()
     {
@@ -67,13 +69,13 @@ internal static partial class Planner
         group.Children.Add(fill);
         return group;
     }
-    private static FrameworkElement Page(string title, UIElement actions, UIElement body, UIElement? footer = null)
+    private static FrameworkElement Page(string title, UIElement actions, UIElement body, UIElement? footer = null, UIElement? badge = null)
     {
-        var header = Dock(Line(title, true, Ui.Ink, 24), right: actions);
-        header.Margin = new Thickness(0, 0, 0, 12);
+        var header = Dock(Ui.Row(Caption(title, 21, BodyInk, true), new Border { Child = badge, Margin = new Thickness(12, 0, 0, 0) }), right: actions);
+        header.Margin = new Thickness(0, 0, 0, 14);
         var panel = Dock(blocked ? Ui.Text(error!, 15, Ui.Red) : body, top: header, bottom: footer);
         header.IsEnabled = !blocked;
-        panel.Margin = new Thickness(20, 16, 20, 16);
+        panel.Margin = new Thickness(24);
         panel.Focusable = true;
         panel.Loaded += (_, _) => { if (!panel.IsKeyboardFocusWithin) panel.Focus(); };
         return panel;
@@ -243,38 +245,76 @@ internal static partial class Planner
         if (refresh) DrawReminders();
     }
 
+    private static readonly HashSet<Notice> restoredNotices = [];
+    private static List<(Entry, Notice)> cardsSnapshot = [];
     private static void DrawReminders()
     {
         if (quitting || hidden || blocked || Hub.Testing || locked || sleeping) return;
         var cards = book.Events.SelectMany(e => e.Pending.Where(n => n.SnoozeUtc == null)
             .Select(n => (e, n))).OrderByDescending(x => x.n.FireUtc).ToList();
         if (cards.Count == 0) { reminder?.Hide(); return; }
-        var area = SystemParameters.WorkArea;
+        var area = reminder == null ? SystemParameters.WorkArea :
+            Hub.WorkArea(new Rect(reminder.Left, reminder.Top, reminder.Width, reminder.Height));
+        double right = reminder == null ? area.Right - 18 : reminder.Left + reminder.Width;
+        double top = reminder == null ? area.Top + 18 : reminder.Top;
         if (reminder == null)
         {
             reminder = new Window
             {
                 Title = "02  ·  日程提醒",
                 ShowActivated = false,
-                Topmost = true,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
                 ResizeMode = ResizeMode.NoResize,
-                Width = Math.Min(418, area.Width),
-                Background = Ui.Paper,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
                 FontFamily = new FontFamily("Microsoft YaHei UI")
+            };
+            reminder.MouseLeftButtonDown += (_, args) =>
+            {
+                if (args.ButtonState == MouseButtonState.Pressed && !args.Handled) reminder.DragMove();
             };
             reminder.Closing += (_, args) =>
             {
                 if (quitting) return;
                 args.Cancel = true;
-                foreach (var (e, n) in cardsSnapshot) e.Pending.Remove(n);
+                foreach (var (entry, n) in cardsSnapshot) entry.Pending.Remove(n);
                 reminder.Hide();
                 Save();
             };
         }
         cardsSnapshot = cards;
+        bool single = cards.Count == 1;
+        reminder.Width = Math.Min(single ? 388 : 416, area.Width - 24);
+        var title = Caption(cards[0].e.Title, 18, BodyInk, true);
+        title.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        reminder.Height = Math.Min(single ? title.DesiredSize.Width > reminder.Width - 32 ? 182 : 164 :
+            76 + 136 * Math.Min(cards.Count, 3), area.Height - 24);
+        reminder.Left = Math.Clamp(right - reminder.Width, area.Left, area.Right - reminder.Width);
+        reminder.Top = Math.Clamp(top, area.Top, area.Bottom - reminder.Height);
+        reminder.Content = ReminderCard(cards);
+        if (!reminder.IsVisible) reminder.Show();
+    }
+    private static Border ReminderCard(List<(Entry e, Notice n)> cards)
+    {
         int missed = cards.Count(c => c.n.Missed);
+        bool single = cards.Count == 1;
+        var red = Ui.Tone("#B22640", "#FF94A3");
+        var grey = Ui.Tone("#484848", "#EFEFF0");
+        string heading = missed == cards.Count ? "错过的提醒" : !single ? "提醒汇总" :
+            restoredNotices.Contains(cards[0].n) ? "待确认的提醒" : "日历提醒";
+        var label = Ui.Row(Icon("bell.fill", 15, red), Space(Caption(heading, 14, red, true), 8));
+        var links = Ui.Row();
         var list = Ui.Col();
         void Submit() { Save(); DrawReminders(); }
+        if (!single)
+        {
+            label.Children.Add(Space(Tile(Caption($"{cards.Count} 项", 12, grey, true), Ui.Brush("#1AC83F50"), 11, new Thickness(7, 2, 7, 2)), 7));
+            links.Children.Add(ActionText("全部知道了", () => { foreach (var (e, n) in cards) e.Pending.Remove(n); Submit(); }));
+        }
+        var header = Dock(label, right: links);
+        header.Height = 24;
+        FrameworkElement body = new Border();
         foreach (var (e, n) in cards.Take(80))
         {
             void Read() { e.Pending.Remove(n); Submit(); }
@@ -283,25 +323,59 @@ internal static partial class Planner
                 if (e.Pending.Remove(n)) e.Pending.Add(n with { SnoozeUtc = DateTime.UtcNow.AddMinutes(minutes) });
                 Submit();
             }
-            string clock = e.AllDay ? "全天" : n.When.ToString("HH:mm");
-            string hint = n.Lead == null ? "稍后提醒" : n.Lead == 0 ? "准时提醒" : "提前 " + LeadName(n.Lead.Value);
-            var actions = Ui.Wrap(Small("5 分钟后", () => Snooze(5)), Small("10 分钟后", () => Snooze(10)),
-                Small("日历", () => { Read(); GoDay(n.When); }), Small("知道了", Read, primary: true));
-            if (e.NoteId is Guid id) actions.Children.Add(Small("备忘", () => { Read(); GoNote(id); }));
-            if (e.Link is string link) actions.Children.Add(Small("资料", () => { Read(); Open(link); }));
-            list.Children.Add(Ui.Card(Ui.Col(Line($"{LabelDay(n.When)}  {clock}", true, ColorOf(e)),
-                Line(e.Title, true, Ui.Ink, 16), Line((n.Missed ? "错过的提醒  ·  " : "") + hint, color: Ui.Muted, size: 12), actions), 8));
+            var jump = single ? links : Ui.Row();
+            if (e.NoteId is Guid note) jump.Children.Add(Space(ActionText("备忘", () => { Read(); GoNote(note); }), 0, 0, 5));
+            if (e.Link is string link) jump.Children.Add(Space(ActionText("资料", () => { Read(); Open(link); }), 0, 0, 5));
+            jump.Children.Add(ActionText("日历", () => { Read(); GoDay(n.When); }));
+            string day = (n.When.Date - DateTime.Today).Days switch { -2 => "前天", -1 => "昨天", 0 => "今天", 1 => "明天", 2 => "后天", _ => "" };
+            var relative = Ui.Row();
+            if (day.Length > 0) relative.Children.Add(Space(Tile(Caption(day, 14, red, true), Ui.Tone("#1AB22640", "#1AFF94A3"), 6, new Thickness(7, 1, 7, 1)), 0, 0, 8));
+            relative.Children.Add(Space(Caption(e.AllDay ? "全天" : n.When.ToString("HH:mm"), 16, grey, true), 0, 0, 8));
+            var date = Caption(n.When.ToString(n.When.Year == DateTime.Today.Year ? "M月d日 ddd" : "yyyy年M月d日 ddd", CultureInfo.GetCultureInfo("zh-CN")), 12, Secondary);
+            var when = Dock(date, left: relative, right: single ? null : jump);
+            string hint = n.Missed ? $"原提醒  {n.FireUtc.ToLocalTime():M月d日 HH:mm}" :
+                restoredNotices.Contains(n) ? "上次未确认" : n.Lead switch
+                {
+                    null => "稍后提醒",
+                    0 => "准时提醒",
+                    1440 => "提前一天",
+                    _ => "提前 " + LeadName(n.Lead.Value)
+                };
+            var buttons = Ui.Row();
+            foreach (int minutes in new[] { 5, 10 })
+            {
+                var delay = Plain(Caption($"{minutes} 分钟后", 12.5, grey), () => Snooze(minutes), $"{minutes} 分钟后", 12);
+                delay.Background = Ui.Tone("#14000000", "#18FFFFFF");
+                delay.Height = 24;
+                buttons.Children.Add(Space(delay, 0, 0, 8));
+            }
+            var done = Plain(Caption("知道了", 13, Brushes.White, true), Read, "知道了", 12);
+            done.Background = AccentFill;
+            done.Height = 24;
+            var actions = Dock(new Border(), left: buttons, right: done);
+            var title = Caption(e.Title, single ? 18 : 15, grey, true);
+            title.ToolTip = e.Title;
+            title.TextWrapping = TextWrapping.Wrap;
+            title.MaxHeight = single ? 47 : 40;
+            var row = Dock(Ui.Col(when, Space(title, 0, 3, 0, 3), Caption(hint, 10.5, Secondary)), bottom: actions);
+            if (single) body = Space(row, 15, 0, 15, 13);
+            else
+            {
+                var item = Tile(row, Ui.Tone("#CEFFFFFF", "#CE302D34"), 12, new Thickness(12, 9, 12, 9));
+                item.Height = 130;
+                list.Children.Add(Space(item, 0, 0, 0, 6));
+            }
         }
-        if (cards.Count > 80) list.Children.Add(Label($"还有 {cards.Count - 80} 项，处理后依次显示"));
-        var all = Small("全部知道了", () => { foreach (var (e, n) in cards) e.Pending.Remove(n); Submit(); });
-        var header = Dock(Line(missed > 0 ? $"有 {missed} 项错过的提醒" : $"日程提醒  ·  {cards.Count}", true), right: all);
-        var panel = Dock(Ui.Scroll(list), top: header, bottom: Label("确认或关闭窗口仅清除提醒，不会标为完成。"));
-        panel.Margin = new Thickness(10);
-        reminder.Height = Math.Min(area.Height * .82, 151 + Math.Min(cards.Count, 4) * 165);
-        reminder.Left = area.Right - reminder.Width - 14;
-        reminder.Top = area.Bottom - reminder.Height - 14;
-        reminder.Content = panel;
-        if (!reminder.IsVisible) reminder.Show();
+        if (!single)
+        {
+            if (cards.Count > 80) list.Children.Add(Label($"还有 {cards.Count - 80} 项，处理后依次显示"));
+            var footer = Caption("按提醒时间从近到远排列，确认不会将日程标为完成。", 10.5, Secondary);
+            footer.Height = 32;
+            body = Dock(Space(Ui.Scroll(list), 9, 0, 9), bottom: Space(footer, 15));
+        }
+        var panel = Tile(Dock(body, top: Space(header, 15, 11, 12, 8)), Ui.Tone("#F9EEEEEE", "#F9242227"), 18);
+        panel.BorderBrush = Ui.Brush("#30C83F50");
+        panel.BorderThickness = new Thickness(1);
+        return panel;
     }
-    private static List<(Entry, Notice)> cardsSnapshot = [];
 }

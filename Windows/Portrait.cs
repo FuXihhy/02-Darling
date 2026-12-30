@@ -7,14 +7,12 @@ namespace Darling;
 
 // Draw directly from the repository's B plate and the build 41 joint outlines.
 // Coordinates and pivots remain in the Mac source's 1064 x 1478 design space.
-internal sealed class Portrait : FrameworkElement
+internal sealed partial class Portrait : FrameworkElement
 {
     static readonly BitmapImage plate = new(new Uri("pack://application:,,,/Portrait.png"));
     static readonly Dictionary<string, Geometry> paths = LoadPaths();
     static readonly Dictionary<string, Brush> paints = new();
     static readonly Rect source = new(0, 0, 1064, 1478);
-    static readonly Geometry lid = Geometry.Parse("M -1,-5 C45,-18 131,-25 166,34 L166,77 C146,98 98,91 43,89 Q -3,55 0,-5 Z");
-    static readonly Geometry opening = Geometry.Parse("M 5,0 C50,-5 124,-1 158,43 C121,94 18,86 5,0 Z");
     static readonly Geometry hairMask = Geometry.Parse("M272,354 L529,261 764,351 C814,424 775,488 818,653 C840,807 807,834 790,923 L781,842 766,802 C749,926 774,1021 742,1032 L298,1057 C329,981 268,898 281,775 C285,701 329,657 316,515 Z");
     static readonly LinearGradientBrush underHair = new(new GradientStopCollection {
         new(Color.FromRgb(250,151,163),0),new(Color.FromRgb(194,80,104),.17),new(Color.FromRgb(145,50,75),.36),
@@ -131,140 +129,147 @@ internal sealed class Portrait : FrameworkElement
             g.Pop(); g.Pop(); g.Pop();
         }
     }
-    static void Eye(DrawingContext g, Motion m, bool left, bool wink)
-    {
-        double amount = Clamp((!left && wink ? 0 : m.lids) / .96, 0, 1);
-        if (left) g.PushTransform(new TranslateTransform(370, 368));
-        else g.PushTransform(new MatrixTransform(-.78, -.12, 0, .94, 742, 408));
-        var delta = new Vector((left ? 1 : -1) * m.look.X * 10, m.look.Y * 5);
-        if (delta.Length > .05)
-        {
-            g.PushClip(opening);
-            g.DrawRectangle(Paint("FFFBF8"), null, new Rect(0, -10, 168, 121));
-            g.PushTransform(new TranslateTransform(delta.X, delta.Y));
-            if (left) g.PushTransform(new TranslateTransform(-370, -368));
-            else { var mat = new Matrix(-.78, -.12, 0, .94, 742, 408); mat.Invert(); g.PushTransform(new MatrixTransform(mat)); }
-            Draw(g, "head"); g.Pop(); g.Pop(); g.Pop();
-        }
-        if (amount > 0)
-        {
-            g.PushOpacity(Min(1, amount * 1.6)); g.DrawGeometry(Paint("FCE4D6"), null, lid);
-            var k = new StreamGeometry();
-            using (var c = k.Open())
-            {
-                c.BeginFigure(new Point(12, 2 + 32 * amount), false, false);
-                c.BezierTo(new(48, 56 * amount), new(110, 69 * amount), new(149, 43 + 14 * amount), true, true);
-            }
-            g.DrawGeometry(null, Line("26131D", 9), k); g.Pop();
-        }
-        g.Pop();
-    }
     static void Face(DrawingContext g, Motion m, string action)
     {
         Draw(g, "head");
-        Eye(g, m, true, action == "wink"); Eye(g, m, false, action == "wink");
-        if (m.cheeks > 0 || m.puff > 0)
-        {
-            g.PushOpacity(Clamp(.52 * m.cheeks + m.puff, 0, 1));
-            foreach (Point p in new[] { new Point(436, 475), new Point(674, 495) })
-                g.DrawEllipse(Paint("FFA795"), null, p, 38 + 18 * m.puff, 19 + 18 * m.puff);
-            g.Pop();
-        }
-        if (m.lip > 0)
-        {
-            g.PushOpacity(Clamp(m.lip, 0, 1)); g.DrawEllipse(Paint("FCE4D6"), null, new Point(546, 530), 59, 32);
-            var lip = new StreamGeometry();
-            using (var c = lip.Open())
-            {
-                c.BeginFigure(new Point(511, 523), false, false);
-                c.QuadraticBezierTo(new(545, 548 - m.frown * 31), new(580, 531), true, true);
-            }
-            g.DrawGeometry(null, Line("542630", 5), lip);
-            if (m.yawn > .05) g.DrawEllipse(Paint("923546"), null, new Point(546, 530), 20 * m.yawn, 23 * m.yawn);
-            g.Pop();
-        }
-        if (m.music > 0)
-        {
-            g.PushOpacity(Clamp(m.music, 0, 1));
-            foreach (int x in new[] { 279, 786 })
-            {
-                g.DrawEllipse(Paint("462F41"), Line("281829", 7), new Point(x, 430), 54, 95);
-                g.DrawEllipse(Paint("D9516F"), Line("FCB9BD", 6), new Point(x, 430), 37, 71);
-            }
-            g.Pop();
-        }
+        Expression(g, m, action);
+        if (m.music > 0) AccessoryArt.Headset(g, m.music, m.clock);
     }
     public string Edge = "";
     public Motion? Pose;
     public string Action = "";
-    public double Phase;
-    protected override void OnRender(DrawingContext g) { RenderPose(g); }
+    public double Phase, PatSide = 1;
+    static readonly byte[] alpha = HeadMask();
+    static byte[] HeadMask()
+    {
+        var bytes = new byte[1064 * 511 * 4];
+        new FormatConvertedBitmap(plate, PixelFormats.Pbgra32, null, 0)
+            .CopyPixels(new Int32Rect(0, 0, 1064, 511), bytes, 1064 * 4, 0);
+        return bytes;
+    }
+    public double Unit => Edge switch
+    {
+        "left" or "right" => Min(ActualWidth / 700, ActualHeight / 1030),
+        "top" or "bottom" => Min(ActualWidth / 1030, ActualHeight / 700),
+        _ => Min(ActualWidth / 1220, ActualHeight / 1710)
+    };
+    public double StrokeDistance => Clamp((Pose?.bed > .1 ? .65 : 1) * Unit * 1435 * 28 / 242, 14, 52);
+
+    Matrix Stage(Motion m)
+    {
+        double s = Unit;
+        var matrix = Matrix.Identity;
+        if (Edge == "")
+        {
+            matrix.Scale(s, s); matrix.Translate(ActualWidth / 2 - 502 * s, ActualHeight / 2 - 630 * s);
+            return matrix;
+        }
+        var depth = (Edge == "right" ? 548 : Edge == "left" ? 555 : 558) - m.ribOffset - (Action == "pat" ? 11 * m.fond : 0);
+        matrix.Translate(-520, -depth);
+        matrix.Rotate(((Edge switch { "left" => 1.02, "right" => -1.30, "top" => PI - .16, _ => -.085 }) +
+            (Action == "pat" ? .48 * m.headTilt : 0)) * 180 / PI);
+        matrix.Scale(s, s);
+        matrix.Translate(Edge == "left" ? 0 : Edge == "right" ? ActualWidth : ActualWidth / 2, Edge == "top" ? 0 : Edge == "bottom" ? ActualHeight : ActualHeight / 2);
+        return matrix;
+    }
+    static Matrix Bed(Motion m) => BedArt.Transform(m.bed, Skull(m), m.clock);
+    static Matrix Skull(Motion m)
+    {
+        var matrix = Matrix.Identity;
+        matrix.RotateAt(m.headTilt * 180 / PI, 508, 578);
+        matrix.RotateAt(m.roll * 180 / PI, 540, 991);
+        matrix.Translate(m.hipsX, m.hipsY + m.ribOffset);
+        return matrix;
+    }
+    internal Matrix HeadTransform()
+    {
+        var m = Pose!;
+        return Edge != "" ? Stage(m) : Skull(m) * Bed(m) * Stage(m);
+    }
+    public Point StagePoint(Point point)
+    {
+        var inverse = Stage(Pose!); inverse.Invert(); return inverse.Transform(point);
+    }
+    public Point CandyPoint(Motion m) =>
+        Motion.Rotate(m.Candy(), 540, 991, m.roll) + new Vector(m.hipsX, m.hipsY + m.ribOffset);
+    public Point Landmark(Point local)
+    {
+        if (Pose == null || Unit <= 0) return default;
+        var inverse = HeadTransform(); inverse.Invert(); return inverse.Transform(local);
+    }
+    public bool OnHead(Point local, out Point sourcePoint)
+    {
+        sourcePoint = default;
+        if (Pose == null || Unit <= 0 || !new Rect(RenderSize).Contains(local)) return false;
+        sourcePoint = Landmark(local);
+        return sourcePoint.X is >= 190 and <= 822 && sourcePoint.Y is >= 13 and <= 510 &&
+               alpha[((int)sourcePoint.Y * 1064 + (int)sourcePoint.X) * 4 + 3] > 30;
+    }
+    void Hearts(DrawingContext g)
+    {
+        for (int n = 0; n < 3; n++)
+        {
+            double u = (Phase - .125 - n * .105) / .655;
+            if (u <= 0 || u >= 1) continue;
+            double offset = Edge == "" ? (n == 0 ? -392 : n == 1 ? 413 : -312) : (n == 0 ? -353 : n == 1 ? 349 : -264);
+            double r = (n == 0 ? 39 : n == 1 ? 32 : 23) * Min(1, 5 * u);
+            double x = 512 + PatSide * (offset + Sin(5 * u) * 19), y = (n == 0 ? 310 : n == 1 ? 338 : 180) - 182 * u;
+            g.PushTransform(new TranslateTransform(x, y)); Rotate(g, 0, 0, n == 1 ? .18 : -.17);
+            g.PushOpacity(Min(1, (1 - u) * 4) * Motion.Smooth(Min(Phase * 8.3, (1 - Phase) * 5.5)));
+            var shape = new StreamGeometry();
+            using (var c = shape.Open())
+            {
+                c.BeginFigure(new(0, r), true, true);
+                c.BezierTo(new(-1.66 * r, -.1 * r), new(-.53 * r, -1.5 * r), new(0, -.46 * r), true, true);
+                c.BezierTo(new(.53 * r, -1.5 * r), new(1.66 * r, -.1 * r), new(0, r), true, true);
+            }
+            g.DrawGeometry(Paint(n == 1 ? "FF8A9F" : "E54B6C"), Line("FFFAF6", 5), shape);
+            g.Pop(); g.Pop(); g.Pop();
+        }
+    }
+    public event System.Action? Painted;
+    protected override void OnRender(DrawingContext g) { RenderPose(g); Painted?.Invoke(); }
     public void RenderPose(DrawingContext g)
     {
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
         var m = Pose;
-        if (m == null) { g.DrawImage(plate, new Rect(0, 0, ActualWidth, ActualHeight)); return; }
+        if (m == null) return;
         g.PushClip(new RectangleGeometry(new Rect(RenderSize)));
+        g.PushTransform(new MatrixTransform(Stage(m)));
         if (Edge != "")
         {
-            bool side = Edge is "left" or "right";
-            double scale = Min(ActualWidth / (side ? 700 : 1030), ActualHeight / (side ? 1030 : 700));
-            g.PushTransform(new TranslateTransform(Edge == "left" ? 0 : Edge == "right" ? ActualWidth : ActualWidth / 2, Edge == "top" ? 0 : Edge == "bottom" ? ActualHeight : ActualHeight / 2));
-            g.PushTransform(new ScaleTransform(scale, scale));
-            Rotate(g, 0, 0, (Edge switch { "left" => 1.02, "right" => -1.30, "top" => PI - .16, _ => -.085 }) + .48 * m.headTilt);
-            g.PushTransform(new TranslateTransform(-520, -558 + m.ribOffset));
             Draw(g, "hair"); Face(g, m, Action);
-            g.Pop(); g.Pop(); g.Pop(); g.Pop(); g.Pop(); return;
+            if (Action == "pat") Hearts(g);
+            g.Pop(); g.Pop(); return;
         }
-        double s = Min(ActualWidth / 1220, ActualHeight / 1710);
-        g.PushTransform(new TranslateTransform(ActualWidth / 2 - 510 * s, ActualHeight / 2 - 640 * s));
-        g.PushTransform(new ScaleTransform(s, s));
         if (m.bed > 0)
         {
-            g.PushOpacity(m.bed);
-            g.DrawRoundedRectangle(Paint("333551"), null, new Rect(-18, 468, 1092, 950), 175, 175);
-            g.DrawEllipse(Paint("FFEBBD"), null, new Point(180, 642), 102, 102);
-            g.DrawEllipse(Paint("333551"), null, new Point(224, 606), 92, 90);
-            g.DrawRoundedRectangle(Paint("FBE4E4"), null, new Rect(40, 1090, 990, 285), 110, 110); g.Pop();
-            g.PushTransform(new TranslateTransform(0, 360 * m.bed));
-            g.PushTransform(new ScaleTransform(1 - .36 * m.bed, 1 - .36 * m.bed, 520, 720));
-            Rotate(g, 520, 720, -PI * .5 * m.bed);
+            BedArt.Back(g, m.bed, m.clock);
+            g.PushClip(BedArt.Clip(m.bed));
+            g.PushTransform(new MatrixTransform(Bed(m)));
         }
         g.PushTransform(new TranslateTransform(m.hipsX, m.hipsY + m.ribOffset)); Rotate(g, 540, 991, m.roll);
-        Rotate(g, 508, 578, m.headTilt); Rotate(g, 510, 412, m.hair * .43); Draw(g, "hair"); g.Pop(); g.Pop(); g.Pop(); g.Pop();
-        Leg(g, m, true); Leg(g, m, false);
+        Rotate(g, 508, 578, m.headTilt);
+        BedArt.Hair(g, m, () => Draw(g, "hair"));
+        g.Pop(); g.Pop(); g.Pop();
+        Leg(g, m, m.heading <= 0); Leg(g, m, m.heading > 0);
         g.PushTransform(new TranslateTransform(m.hipsX, m.hipsY + m.ribOffset)); Rotate(g, 540, 991, m.roll);
         Draw(g, "coat");
         if (m.cover < .4) Arm(g, m, true);
-        Rotate(g, 508, 578, m.headTilt); Face(g, m, Action); g.Pop();
+        Rotate(g, 508, 578, m.headTilt); TurningFace(g, m, Action, Unit); g.Pop();
         if (m.cover >= .4) Arm(g, m, true);
         Arm(g, m, false);
-        if (Action == "butterfly")
-        {
-            var p = Motion.Butterfly(Phase, m.Candy());
-            foreach (double sign in new[] { -1, 1 })
-            {
-                double w = 15 + 12 * Sin(Phase * 159);
-                g.DrawEllipse(Paint("90E4ED"), Line("30446B", 5), p + new Vector(w * sign, -14), w, 33);
-                g.DrawEllipse(Paint("709EDE"), Line("30446B", 4), p + new Vector(w * .8 * sign, 19), w * .8, 16);
-            }
-        }
+        if (Action == "butterfly") AccessoryArt.Butterfly(g, Phase, Motion.Butterfly(Phase, m.Candy()));
         g.Pop(); g.Pop();
         if (m.bed > 0)
         {
-            g.Pop(); g.Pop(); g.Pop(); g.PushOpacity(m.bed);
-            g.DrawRoundedRectangle(Paint("DAC8EB"), Line("FFF1EE", 12), new Rect(480, 898, 590, 524), 120, 120); g.Pop();
+            g.Pop(); g.Pop();
+            BedArt.Front(g, m.bed, m.clock);
         }
-        if (Action == "stars")
-        {
-            for (int i = 0; i < 3; i++)
-            {
-                var t = (Phase * 1.8 + i / 3.0) % 1;
-                var p = new Point(1080 - 1190 * t, -130 + 490 * t);
-                g.DrawLine(Line("FFA855", 9), p, p + new Vector(150, -62));
-                g.DrawEllipse(Paint("FFE1A0"), Line("FFF5D6", 6), p, 23, 23);
-            }
-        }
-        g.Pop(); g.Pop(); g.Pop();
+        BedArt.Dozing(g, m, Action, Phase);
+        ActionArt.Draw(g, m, Action, Phase);
+        if (Action == "music") AccessoryArt.Music(g, Phase);
+        if (Action == "pat") Hearts(g);
+        g.Pop(); g.Pop();
     }
 }

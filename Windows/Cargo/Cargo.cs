@@ -16,7 +16,8 @@ internal static partial class Cargo
     private static IEnumerable<Guid> spotlight = [];
     private static bool hidden;
     private static Task work = Task.CompletedTask;
-    private static bool Busy => !work.IsCompleted;
+    private static int pending;
+    private static bool Busy => pending != 0;
     private static bool Unavailable => hidden || Hub.Presenting;
     private static bool pinned;
     public static Window? Popup { get; private set; }
@@ -61,10 +62,16 @@ internal static partial class Cargo
         static async Task Run(Task previous, Func<Task> action)
         {
             await Task.Yield();
-            await previous;
-            try { await action(); }
+            try { await previous; await action(); }
             catch (Exception ex) { Message("暂存舱操作未完成 · " + ex.Message); }
+            finally
+            {
+                pending--;
+                foreach (var board in Boards) board.ShowProgress();
+            }
         }
+        pending++;
+        foreach (var board in Boards) board.ShowProgress();
         work = Run(work, job);
     }
 
@@ -105,8 +112,8 @@ internal static partial class Cargo
             store.Commit(added);
             Refresh();
             var skipped = inputs.Count - added.Count;
-            Message($"收好啦，舱里有 {store.Entries.Count} 件。" +
-                (skipped > 0 ? $"另有 {skipped} 件无法收取 · {problem}" : ""));
+            Message($"已收好 {added.Count} 件" +
+                (skipped > 0 ? $"，另有 {skipped} 件无法收取 · {problem}" : ""));
         });
     }
 
@@ -294,22 +301,22 @@ internal static partial class Cargo
             Popup = new Window
             {
                 Title = "暂存舱",
-                Width = 428,
-                Height = 374,
+                Width = 408,
+                Height = 364,
                 MinWidth = 360,
                 MinHeight = 310,
                 ShowInTaskbar = false,
                 WindowStyle = WindowStyle.None,
-                ResizeMode = ResizeMode.CanResizeWithGrip,
+                ResizeMode = ResizeMode.CanResize,
                 AllowsTransparency = true,
                 Topmost = pinned,
                 Background = Brushes.Transparent,
                 Content = new Border
                 {
-                    BorderBrush = Ui.Brush("#EFBDC4"),
+                    BorderBrush = Ui.Tone("#F4CFD4", "#36FF7A8A"),
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(19),
-                    Background = Ui.Paper,
+                    Background = Ui.Tone("#FFFCFB", "#222222"),
                     Child = board
                 }
             };
@@ -395,7 +402,7 @@ internal static partial class Cargo
             {
                 WindowStyle = WindowStyle.None,
                 AllowsTransparency = true,
-                Background = Ui.Brush("#10BF364F"),
+                Background = Ui.Tone("#10BF364F", "#10FF7A8A"),
                 Width = 7,
                 Topmost = true,
                 ShowActivated = false,
@@ -436,7 +443,7 @@ internal static partial class Cargo
         int[] days = [0, 1, 3, 7, 30];
         var retention = Ui.Choice(["不自动清理", "保留 1 天", "保留 3 天", "保留 7 天", "保留 30 天"],
             Array.IndexOf(days, Data.State.Days), n => Guard(() => Data.Save(Data.State with { Days = days[n] })));
-        var edge = Ui.Check("拖着资料停在屏幕右侧边缘时展开", Data.State.Edge, enabled =>
+        var edge = Ui.Switch("拖着资料停在屏幕右侧边缘时展开", Data.State.Edge, enabled =>
             Guard(() => { Data.Save(Data.State with { Edge = enabled }); SetEdge(); }));
         edge.IsEnabled = retention.IsEnabled = !Data.Locked;
         return Ui.Col(edge, Ui.Row(Ui.Text("自动清理"), retention),

@@ -49,7 +49,7 @@ internal static class Credentials
     [DllImport("advapi32.dll")]
     static extern void CredFree(IntPtr credential);
 
-    const int Generic = 1, LocalMachine = 2, NotFound = 1168;
+    const int Generic = 1, LocalMachine = 2, NotFound = 1168, ChatLimit = 2048, DraftLimit = 512;
     static readonly Dictionary<string, string> Isolated = new();
     internal static string Scope(Provider provider, Uri uri, bool draft = false) =>
         "02-Darling/" + (draft ? "schedule" : "chat") + "/" + provider + "/" +
@@ -58,14 +58,17 @@ internal static class Credentials
     internal static string Validate(string key, bool draft = false)
     {
         key = key.Trim();
-        if (key.Length == 0 || key.Length > (draft ? 512 : 2048) || key.Any(c => c < 33 || c > 126))
-            throw new ChatFailure("密钥格式不正确，请检查长度、空格和换行。");
+        int limit = draft ? DraftLimit : ChatLimit;
+        if (Encoding.UTF8.GetByteCount(key) > limit) throw TooLong(limit);
+        if (key.Length == 0 || key.Any(c => c < 33 || c > 126))
+            throw new ChatFailure("请输入有效的 API 密钥，检查是否含有空格或换行。");
         return key;
     }
+    static ChatFailure TooLong(int limit) => new($"API 密钥过长，请使用不超过 {limit} 个可见 ASCII 字符的密钥。");
     static ChatFailure Unavailable() => new("无法访问 Windows 凭据管理器，请检查权限后重试。");
-    internal static string Read(string scope)
+    internal static string Read(string scope, bool draft = false)
     {
-        if (Hub.Testing) return Isolated.GetValueOrDefault(scope, "");
+        if (Hub.Testing) return Isolated.TryGetValue(scope, out string? stored) ? Validate(stored, draft) : "";
         if (!CredReadW(scope, Generic, 0, out var result))
         {
             if (Marshal.GetLastWin32Error() == NotFound) return "";
@@ -74,8 +77,10 @@ internal static class Credentials
         try
         {
             var value = Marshal.PtrToStructure<Credential>(result);
-            if (value.Size is < 1 or > 2048) throw Unavailable();
-            return Validate(Marshal.PtrToStringUTF8(value.Blob, value.Size) ?? "");
+            if (value.Size < 1 || value.Blob == IntPtr.Zero) throw Unavailable();
+            int limit = draft ? DraftLimit : ChatLimit;
+            if (value.Size > limit) throw TooLong(limit);
+            return Validate(Marshal.PtrToStringUTF8(value.Blob, value.Size) ?? "", draft);
         }
         finally { CredFree(result); }
     }
@@ -136,7 +141,7 @@ internal static class ChatHttp
         string model = profile.Model.Trim();
         if (model.Length == 0 || Encoding.UTF8.GetByteCount(model) > 256 || model.Any(char.IsControl))
             throw new ChatFailure("请检查模型名称。");
-        if (kind == Provider.Ollama) key = "";
+        key = kind == Provider.Ollama ? "" : key.Trim();
         if (key.Length > 0) key = Credentials.Validate(key, draft);
         else if (!Local(url)) throw new ChatFailure("请先为这个接口保存 API 密钥。");
         var body = new Dictionary<string, object> { ["model"] = model, ["stream"] = false };

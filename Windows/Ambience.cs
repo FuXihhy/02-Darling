@@ -249,88 +249,224 @@ internal static class Sound
         }
         Refresh();
     }
-    static void Choose(bool append)
+    static void Choose(bool append, bool folder = false)
     {
-        var picker = new OpenFileDialog { Title = "选择本地音乐", Multiselect = true, Filter = "音频文件|*.mp3;*.wav;*.aac;*.m4a;*.flac;*.wma;*.aif;*.aiff" };
-        if (picker.ShowDialog() != true) return;
-        var paths = picker.FileNames.Where(p => !p.StartsWith(@"\\") && File.Exists(p)).ToList();
+        List<string> paths;
+        if (folder)
+        {
+            var pick = new OpenFolderDialog { Title = "选择本地音乐文件夹" };
+            if (pick.ShowDialog() != true || pick.FolderName.StartsWith(@"\\")) return;
+            var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp3", ".wav", ".aac", ".m4a", ".flac", ".wma", ".aif", ".aiff" };
+            paths = Directory.EnumerateFiles(pick.FolderName, "*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System })
+                .Where(p => types.Contains(Path.GetExtension(p))).OrderBy(p => p).ToList();
+        }
+        else
+        {
+            var picker = new OpenFileDialog { Title = "选择本地音乐", Multiselect = true, Filter = "音频文件|*.mp3;*.wav;*.aac;*.m4a;*.flac;*.wma;*.aif;*.aiff" };
+            if (picker.ShowDialog() != true) return;
+            paths = picker.FileNames.Where(p => !p.StartsWith(@"\\") && File.Exists(p)).ToList();
+        }
         if (paths.Count == 0) { Info("请选择保存在本地的音频文件。"); return; }
         if (!append) { StopMusic(); s.Track = 0; s.Tracks.Clear(); }
         s.Tracks = s.Tracks.Concat(paths).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); Save(); Refresh();
     }
-    static Window Tool(string title, double width) => new()
+    static bool custom;
+    static TextBox? customBox;
+    static Border? focusProgress;
+    static Window Tool(string title, bool focus)
     {
-        Title = title,
-        Width = width,
-        SizeToContent = SizeToContent.Height,
-        MaxHeight = SystemParameters.WorkArea.Height * .9,
-        ResizeMode = ResizeMode.NoResize,
-        Owner = Hub.Main,
-        ShowInTaskbar = false,
-        WindowStartupLocation = WindowStartupLocation.CenterOwner
-    };
+        var w = new Window
+        {
+            Title = title,
+            Owner = Hub.Main,
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = Brushes.Transparent,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            ShowActivated = !Hub.Testing,
+            Opacity = Hub.Testing ? 0 : 1
+        };
+        void Reposition()
+        {
+            var anchor = Hub.SoundAnchor(focus);
+            if (!anchor.IsLoaded || Hub.Testing) return;
+            var p = anchor.PointToScreen(new Point(anchor.ActualWidth, anchor.ActualHeight / 2));
+            var scale = VisualTreeHelper.GetDpi(anchor);
+            var work = Hub.WorkArea(new Rect(Hub.Main.Left, Hub.Main.Top, Hub.Main.ActualWidth, Hub.Main.ActualHeight));
+            w.Left = Clamp(p.X / scale.DpiScaleX + 4, work.Left, Max(work.Left, work.Right - w.ActualWidth));
+            w.Top = Clamp(p.Y / scale.DpiScaleY - w.ActualHeight / 2, work.Top, Max(work.Top, work.Bottom - w.ActualHeight));
+        }
+        w.Loaded += (_, _) => Reposition(); w.SizeChanged += (_, _) => Reposition();
+        w.Deactivated += (_, _) => { if (!Hub.Testing && !choosing && w.IsVisible) w.Close(); };
+        w.PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) w.Close(); };
+        return w;
+    }
+    static bool choosing;
+    static Border PopupBody(StackPanel content)
+    {
+        var shell = new Border
+        {
+            Padding = new Thickness(18),
+            Width = 350,
+            CornerRadius = new CornerRadius(17),
+            Background = Paper,
+            BorderThickness = new Thickness(1),
+            BorderBrush = Tone("#25000000", "#31FFFFFF"),
+            Margin = new Thickness(12),
+            Effect = Shadow(16, 3, .24),
+            MaxHeight = SystemParameters.WorkArea.Height - 30,
+            Child = Scroll(content)
+        };
+        return shell;
+    }
+    static DockPanel Apart(UIElement first, UIElement last)
+    {
+        var row = new DockPanel();
+        DockPanel.SetDock(last, Dock.Right); row.Children.Add(last); row.Children.Add(first); return row;
+    }
+    static Border Separator() => new() { Height = 1, Margin = new Thickness(0, 13, 0, 13), Background = Tone("#21000000", "#29FFFFFF") };
+    static StackPanel SoundHeading(string key, string text)
+    {
+        var icon = Icon(key, 18, Red); icon.Margin = new Thickness(0, 0, 7, 0);
+        return Row(icon, Text(text, 16, Ink, true));
+    }
     public static void CloseTools() { mixer?.Close(); timer?.Close(); }
+    internal static FrameworkElement? View(bool focus) => (focus ? timer : mixer)?.Content as FrameworkElement;
     public static void Open()
     {
-        if (mixer == null)
-        {
-            mixer = Tool("声音", 470); mixer.Closed += (_, _) => { mixer = null; sleep = null; }; Refresh(); mixer.Show();
-        }
-        else mixer.Activate();
+        if (mixer != null) { mixer.Close(); return; }
+        timer?.Close();
+        mixer = Tool("声音", false); mixer.Closed += (_, _) => { mixer = null; sleep = null; }; Refresh(); mixer.Show();
     }
     static void Refresh()
     {
         Idle(); if (mixer == null) return;
-        var scenes = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
-        foreach (var (name, index) in Ambience.Names.Select((label, i) => (label, i)))
-            scenes.Children.Add(Btn(name, () => { s.Scene = index; Save(); if (noise != null || preparing != null) StartNoise(); else Refresh(); }, index == s.Scene));
-        var list = new ComboBox { ItemsSource = s.Tracks.Select(Path.GetFileName).ToArray(), SelectedIndex = s.Tracks.Count == 0 ? -1 : s.Track, Padding = new Thickness(8), Margin = new Thickness(4) };
-        list.SelectionChanged += (_, _) => { if (list.SelectedIndex >= 0) Track(list.SelectedIndex, music != null); };
-        sleep = Text("", 13, Muted);
-        var body = Col(Heading("环境声"), scenes, Btn(preparing != null ? "取消准备" : noise != null ? "停止环境声" : "播放环境声", () =>
+        var stop = Link("全部停止", Stop); stop.IsEnabled = Playing;
+        var body = Col(Apart(SoundHeading("headphones", "背景声音"), stop), Separator());
+        FrameworkElement VolumeRow(double value, Action<double> apply)
+        {
+            var label = Text(value.ToString("0%"), 12, Muted); label.Width = 35; label.TextAlignment = TextAlignment.Right;
+            var row = new DockPanel();
+            DockPanel.SetDock(label, Dock.Right); row.Children.Add(label); row.Children.Add(Icon("speaker", 16, Muted));
+            row.Children.Add(Scale(0, 1, value, .01, v => { apply(v); Volume(); Save(); label.Text = v.ToString("0%"); })); return row;
+        }
+        Button Playback(bool playing, string title, Action click)
+        {
+            var b = Symbol(playing ? "stop.fill" : "play.fill", title, click, 14, Brushes.White);
+            b.Content = new Border { Background = AccentFill, CornerRadius = new CornerRadius(15), Width = 29, Height = 29, Child = Icon(playing ? "stop.fill" : "play.fill", 14, Brushes.White) };
+            b.Margin = new Thickness(7, 0, 0, 0); return b;
+        }
+        var scene = Choice(Ambience.Names, s.Scene, i => { s.Scene = i; Save(); if (noise != null || preparing != null) StartNoise(); });
+        scene.Margin = new Thickness(0, 6, 0, 6);
+        body.Children.Add(Text("环境音", 13, Ink, true));
+        body.Children.Add(Apart(scene, Playback(noise != null || preparing != null, "播放或停止环境音", () =>
         {
             if (noise != null || preparing != null) { StopNoise(); Refresh(); } else StartNoise();
-        }), Scale(0, 1, s.Noise, .01, v => { s.Noise = v; Volume(); Save(); }), Heading("本地音乐"),
-            Wrap(Btn("选择", () => Choose(false)), Btn("追加", () => Choose(true)), Btn("清空列表", () => { StopMusic(); s.Tracks.Clear(); s.Track = 0; Save(); Refresh(); }),
-                Check("单曲循环", s.One, v => { s.One = v; Save(); })), list,
-            Wrap(Btn("上一首", () => Track(s.Track - 1, music != null)), Btn(music == null ? "播放" : "停止音乐", () =>
+        })));
+        body.Children.Add(VolumeRow(s.Noise, v => s.Noise = v)); body.Children.Add(Separator());
+        void Select(bool append, bool folder = false)
+        {
+            choosing = true;
+            try { Choose(append, folder); } finally { choosing = false; mixer?.Activate(); }
+        }
+        int count = s.Tracks.Count;
+        var more = Symbol("ellipsis", "管理播放列表", () => { }, 16, Muted); more.Margin = new Thickness(10, 0, 0, 0);
+        var menu = new ContextMenu { PlacementTarget = more, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        void Item(string label, Action click) { var item = new MenuItem { Header = label }; item.Click += (_, _) => click(); menu.Items.Add(item); }
+        Item(count > 0 ? "替换播放列表…" : "选择本地音乐…", () => Select(false)); Item("选择文件夹…", () => Select(false, true)); Item("追加文件夹…", () => Select(true, true));
+        if (count > 0) Item("清空播放列表", () => { StopMusic(); s.Tracks.Clear(); s.Track = 0; Save(); Refresh(); });
+        more.Click += (_, _) => menu.IsOpen = true;
+        body.Children.Add(Apart(Text("本地音乐", 13, Ink, true), Row(Link("＋ 添加", () => Select(true)), more)));
+        if (count == 0)
+        {
+            var select = Link("", () => Select(false)); select.Content = Caption("folder", "选择本地音乐或文件夹", 15, Red);
+            select.Margin = new Thickness(0, 12, 0, 6); select.HorizontalAlignment = HorizontalAlignment.Left; body.Children.Add(select);
+        }
+        else
+        {
+            var list = Choice(s.Tracks.Select(p => Path.GetFileName(p)).ToArray(), s.Track, i => Track(i, music != null));
+            list.Margin = new Thickness(0, 8, 0, 8); body.Children.Add(list);
+            var buttons = Row(Symbol("chevron.left", "上一首", () => Track(s.Track - 1, music != null)), Playback(music != null, "播放或停止音乐", () =>
             {
-                if (music != null) { StopMusic(); Refresh(); } else if (s.Tracks.Count == 0) Choose(false); else Track(s.Track, true);
-            }), Btn("下一首", () => Track(s.Track + 1, music != null))),
-            Scale(0, 1, s.Music, .01, v => { s.Music = v; Volume(); Save(); }),
-            Wrap(Text("定时停止"), Choice(times.Select(v => v == 0 ? "关闭" : v + " 分钟").ToArray(), Array.IndexOf(times, s.Sleep), i => { s.Sleep = times[i]; Save(); SleepFromNow(true); }), sleep),
-            Text(issue, 12, Red), Btn("停止所有声音", Stop));
-        body.Margin = new Thickness(18); mixer.Content = Scroll(body);
+                if (music != null) { StopMusic(); Refresh(); } else Track(s.Track, true);
+            }), Symbol("chevron.right", "下一首", () => Track(s.Track + 1, music != null)));
+            buttons.Children[2].SetValue(FrameworkElement.MarginProperty, new Thickness(7, 0, 0, 0));
+            body.Children.Add(Apart(buttons, Switch("单曲循环", s.One, v => { s.One = v; Save(); })));
+        }
+        body.Children.Add(VolumeRow(s.Music, v => s.Music = v)); body.Children.Add(Separator());
+        sleep = Text(stopAt.HasValue ? Clock((int)(stopAt.Value - DateTime.UtcNow).TotalSeconds) : "", 12, Muted); sleep.Margin = new Thickness(9, 0, 0, 0);
+        body.Children.Add(Apart(Row(Caption("moon.zzz", "定时关闭"), sleep), Choice(times.Select(v => v == 0 ? "不定时" : v + " 分钟").ToArray(), Array.IndexOf(times, s.Sleep),
+            i => { s.Sleep = times[i]; Save(); SleepFromNow(true); })));
+        if (issue != "") body.Children.Add(Text(issue, 12, Red));
+        mixer.Content = PopupBody(body);
     }
+    static readonly int[] presets = [25, 45, 60];
     public static void Focus()
     {
-        if (timer != null) { timer.Activate(); return; }
-        timer = Tool("专注", 370); timer.Closed += (_, _) => { timer = null; remaining = null; }; FocusBody(); timer.Show();
+        if (timer != null) { timer.Close(); return; }
+        mixer?.Close();
+        custom = !presets.Contains(s.Minutes);
+        timer = Tool("专注", true); timer.Closed += (_, _) => { timer = null; remaining = null; customBox = null; focusProgress = null; }; FocusBody(); timer.Show();
     }
     static void FocusBody()
     {
         if (timer == null) return;
-        var minutes = Input(s.Minutes.ToString(), 84); minutes.IsEnabled = !Focusing && s.Paused == null;
-        remaining = Text(complete ? "已完成" : Clock(Seconds), 42, Red, true); remaining.HorizontalAlignment = HorizontalAlignment.Center;
-        var start = Btn(Focusing ? "暂停" : s.Paused != null ? "继续" : "开始专注", () =>
+        bool underway = Focusing || s.Paused != null;
+        var title = Apart(SoundHeading("timer", "专注时间"), Text(s.Until.HasValue ? s.Until.Value.ToLocalTime().ToString("HH:mm") + " 结束" : "", 12, Muted));
+        remaining = Text(Clock(Seconds), 45, Ink, true); remaining.HorizontalAlignment = HorizontalAlignment.Center;
+        remaining.Margin = new Thickness(0, 9, 0, 0);
+        var hint = Text(Focusing ? "专注中" : s.Paused.HasValue ? "已暂停" : complete ? $"已完成 {s.Minutes} 分钟，休息一下吧" : "选择专注时长", 13, Muted);
+        hint.HorizontalAlignment = HorizontalAlignment.Center; hint.Margin = new Thickness(0, 0, 0, 15);
+        var body = Col(title, remaining, hint);
+        focusProgress = null; customBox = null;
+        int InputValue() => customBox == null ? s.Minutes : int.TryParse(customBox.Text.Normalize(NormalizationForm.FormKC), out int n) ? n : 0;
+        var start = Btn(Focusing ? "暂停" : s.Paused != null ? "继续专注" : complete ? $"再来 {s.Minutes} 分钟" : "开始专注", () =>
         {
             if (Focusing) { s.Paused = Max(1, Seconds); s.Until = null; }
             else
             {
-                if (!int.TryParse(minutes.Text.Normalize(NormalizationForm.FormKC), out var n) || n < 1 || n > 240) { Info("请输入 1 到 240 的整数分钟。"); return; }
+                int n = InputValue(); if (n is < 1 or > 240) return;
                 s.Minutes = n; s.Until = DateTime.UtcNow.AddSeconds(s.Paused ?? n * 60); s.Paused = null; complete = false;
             }
             Save(); FocusBody();
         }, true);
-        var row = Row(start, Btn("结束", () => { s.Until = null; s.Paused = null; complete = false; Save(); FocusBody(); }));
-        row.HorizontalAlignment = HorizontalAlignment.Center;
-        var presets = Wrap();
-        foreach (int n in new[] { 15, 25, 45, 60, 90 })
+        start.IsDefault = true; start.Height = 32;
+        if (underway)
         {
-            var b = Btn(n.ToString(), () => { s.Minutes = n; complete = false; Save(); FocusBody(); }); b.IsEnabled = minutes.IsEnabled; presets.Children.Add(b);
+            focusProgress = new Border { Height = 4, Background = AccentFill, CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left, Width = Clamp(1 - Seconds / (60d * s.Minutes), 0, 1) * 310 };
+            body.Children.Add(new Border { Background = Tone("#E5E4E3", "#57545D"), CornerRadius = new CornerRadius(2), Child = focusProgress });
         }
-        var body = Col(remaining, presets, Row(Text("时长"), minutes, Text("分钟   ·   1 – 240", 13, Muted)), Check("专注结束后淡出声音", s.Fade, v => { s.Fade = v; Save(); }), row);
-        body.Margin = new Thickness(20); timer.Content = body;
+        else if (!complete)
+        {
+            body.Children.Add(Segments(["25 分", "45 分", "60 分", "自定义"], custom ? 3 : Array.IndexOf(presets, s.Minutes), i =>
+            {
+                custom = i == 3; if (!custom) { s.Minutes = presets[i]; Save(); }
+                FocusBody();
+            }));
+            if (custom)
+            {
+                var field = customBox = Input(s.Minutes.ToString(), 58); field.TextAlignment = TextAlignment.Center;
+                var message = Text("1–240 分钟", 12, Muted);
+                field.TextChanged += (_, _) =>
+                {
+                    int n = InputValue(); bool ok = n is >= 1 and <= 240; start.IsEnabled = ok;
+                    remaining!.Text = ok ? Clock(n * 60) : "--:--"; message.Text = ok ? "1–240 分钟" : "请输入 1–240 的整数"; message.Foreground = ok ? Muted : Red;
+                };
+                var adjust = Row(field, Text("分钟"), Btn("−", () => field.Text = Max(1, InputValue() - 1).ToString()), Btn("＋", () => field.Text = Min(240, InputValue() + 1).ToString()));
+                body.Children.Add(Apart(message, adjust));
+                field.Loaded += (_, _) => { field.Focus(); field.SelectAll(); };
+            }
+        }
+        if (!complete)
+        {
+            var fade = Switch("到时淡出背景声音", s.Fade, v => { s.Fade = v; Save(); });
+            fade.Margin = new Thickness(0, 16, 0, 0); body.Children.Add(fade);
+        }
+        var row = new DockPanel { Margin = new Thickness(-3, 13, -3, -3) };
+        if (underway || complete) row.Children.Add(Btn(complete ? "更换时长" : "结束", () => { s.Until = null; s.Paused = null; complete = false; Save(); FocusBody(); }));
+        row.Children.Add(start); body.Children.Add(row); timer.Content = PopupBody(body);
     }
     public static void Tick()
     {
@@ -347,7 +483,8 @@ internal static class Sound
             if (left <= 0) Stop(); else if (left < 5) { gain = left / 5; Volume(); }
         }
         if (sleep != null) sleep.Text = stopAt.HasValue ? Clock((int)(stopAt.Value - DateTime.UtcNow).TotalSeconds) : "";
-        if (remaining != null && !complete) remaining.Text = Clock(Seconds);
+        if (remaining != null && !complete && customBox == null) remaining.Text = Clock(Seconds);
+        if (focusProgress != null) focusProgress.Width = Clamp(1 - Seconds / (60d * s.Minutes), 0, 1) * 310;
     }
     public static void Test()
     {

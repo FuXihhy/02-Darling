@@ -6,11 +6,11 @@ $project = Join-Path $repo 'Windows\Darling.csproj'
 $build = Join-Path $repo 'build'
 $stage = Join-Path $build ('win-' + [guid]::NewGuid().ToString('N'))
 $publish = Join-Path $stage 'Darling-win-x64'
-$archive = 'Darling-0.1.0-41-win-x64.zip'
+$archive = 'Darling-0.1.0-42-win-x64.zip'
 dotnet publish $project -c Release -r win-x64 --self-contained true -o $publish -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None
 if ($LASTEXITCODE -ne 0) { throw "Publish failed ($LASTEXITCODE)" }
 $exe = Join-Path $publish 'Darling.exe'
-if ((Get-Item -LiteralPath $exe).VersionInfo.FileVersion -ne '0.1.0.41') { throw 'Unexpected Windows build number' }
+if ((Get-Item -LiteralPath $exe).VersionInfo.FileVersion -ne '0.1.0.42') { throw 'Unexpected Windows build number' }
 $lic = Join-Path $publish 'Licenses'
 New-Item -Path $lic -ItemType Directory | Out-Null
 $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget\packages' }

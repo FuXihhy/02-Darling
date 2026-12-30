@@ -11,6 +11,9 @@ internal enum JobState { 运行中, 思考中, 正在检查, 等待确认, 本�
 internal sealed record Job(string Id, string Turn, string Project, string? Title, JobState State,
     DateTime Updated, DateTime? Start, DateTime? End, double? Duration = null, int Questions = 0, bool Estimated = false)
 {
+    // A bounded local preview is still useful on the desktop, but an
+    // uninspected suffix must never be treated as a safe shareable name.
+    internal bool IncompleteName { get; init; }
     internal const string AgyLink = "darling-job://antigravity";
     internal static bool Valid(string? id) => id is { Length: > 0 and <= 124 } &&
         (id.Length == 36 && Guid.TryParseExact(id, "D", out _) || Regex.IsMatch(id, @"\Athr_[a-zA-Z0-9_-]{1,120}\z"));
@@ -139,8 +142,9 @@ internal sealed class JobIndex(string home)
             || value.Equals(id[^Math.Min(id.Length, 6)..], StringComparison.OrdinalIgnoreCase)) return null;
         return value;
     }
-    static string Folder(string? path, string id)
+    static string Folder(string? path, string id, out bool clipped)
     {
+        clipped = false;
         if (string.IsNullOrWhiteSpace(path)) return "未分组";
         path = path.Replace('/', '\\').TrimEnd('\\');
         if (path.StartsWith(@"\\?\")) path = path[4..];
@@ -149,6 +153,7 @@ internal sealed class JobIndex(string home)
             Regex.IsMatch(path, @"^[a-z]:\\(?:Users|Documents and Settings)(?:\\[^\\]+)?$", RegexOptions.IgnoreCase))
             return "未分组";
         string leaf = Path.GetFileName(path);
+        clipped = leaf.Length > 200;
         return leaf is "." or ".." ? "未分组" : Clean(leaf, id) ?? "未分组";
     }
 
@@ -169,9 +174,9 @@ internal sealed class JobIndex(string home)
         _ => JobState.状态未知
     };
 
-    Dictionary<string, string> Fallback(HashSet<string> missing)
+    Dictionary<string, (string? Title, bool Clipped)> Fallback(HashSet<string> missing)
     {
-        var names = new Dictionary<string, string>();
+        var names = new Dictionary<string, (string?, bool)>();
         string file = Path.Combine(home, "session_index.jsonl");
         if (missing.Count == 0 || !File.Exists(file)) return names;
         try
@@ -189,7 +194,8 @@ internal sealed class JobIndex(string home)
                 {
                     using var doc = JsonDocument.Parse(line);
                     if (doc.RootElement.Field("id") is string id && missing.Contains(id) &&
-                        Clean(doc.RootElement.Field("thread_name"), id) is string title) names.TryAdd(id, title);
+                        doc.RootElement.Field("thread_name") is string raw && Clean(raw, id) is string title)
+                        names.TryAdd(id, (title, raw.Length > 200));
                 }
                 catch (JsonException) { }
                 if (names.Count == missing.Count) break;
@@ -237,6 +243,7 @@ internal sealed class JobIndex(string home)
         string Column(string field, int length) => cols.Contains(field) ? $"substr(t.{field},1,{length})" : "NULL";
         var threads = state.Read($"""
             SELECT t.id, t.updated_at, {(projects ? "substr(p.name,1,120)" : "NULL")} AS project,
+                {(projects ? "substr(p.name,121,1)<>''" : "0")} AS project_cut,
                 {Column("name", 512)} AS title, {Column("cwd", 4096)} AS folder,
                 {(cols.Contains("rollout_path") ? "CASE WHEN length(t.rollout_path)<=4096 THEN t.rollout_path END" : "NULL")} AS path
             FROM threads t {(projects ? "LEFT JOIN projects p ON t.project_id=p.id" : "")}
@@ -277,9 +284,18 @@ internal sealed class JobIndex(string home)
                 if (item?.Get("completed_at_ms") == null) pending = item?.Get("item_type");
                 if (Time(item?.Get("completed_at_ms") ?? item?.Get("created_at_ms")) is DateTime date && date > last) last = date;
             }
-            var job = new Job(id, key, Clean(row.Get("project"), id) ?? Folder(row.Get("folder"), id),
-                Clean(row.Get("title"), id) ?? names.GetValueOrDefault(id), State(turn.Get("status"), pending, (now - last).TotalSeconds),
-                last, start, end, Number(turn.Get("duration_ms")) / 1000);
+            var rawProject = row.Get("project");
+            var rawTitle = row.Get("title");
+            bool clipped = row.Get("project_cut") == "1" || rawProject?.Length > 200;
+            string project = Clean(rawProject, id) ?? Folder(row.Get("folder"), id, out clipped);
+            if (row.Get("folder")?.Length >= 4096 && rawProject == null) clipped = true;
+            var fallback = names.GetValueOrDefault(id);
+            var job = new Job(id, key, project, Clean(rawTitle, id) ?? fallback.Title,
+                State(turn.Get("status"), pending, (now - last).TotalSeconds),
+                last, start, end, Number(turn.Get("duration_ms")) / 1000)
+            {
+                IncompleteName = project == "未分组" ? rawTitle?.Length > 200 || fallback.Clipped : clipped
+            };
             if ((job.Active || job.Waiting != 0) && end == null && key.Length > 0 && row.Get("path") is string path)
             {
                 active.Add(path);
@@ -337,15 +353,17 @@ internal sealed class JobIndex(string home)
                 _ => JobState.状态未知
             };
             string project = "未分组";
+            bool clipped = false;
             try
             {
                 foreach (string url in JsonSerializer.Deserialize<string[]>(row.Get("folders") ?? "[]") ?? [])
                     if (Uri.TryCreate(url, UriKind.Absolute, out var u) && u.IsFile && u.Host is "" or "localhost" &&
-                        (project = Folder(u.LocalPath, id)) != "未分组") break;
+                        (project = Folder(u.LocalPath, id, out clipped)) != "未分组") break;
             }
             catch (JsonException) { }
             jobs.Add(new("antigravity:" + id, row.Get("turn") ?? "", project, Clean(row.Get("title"), id), state, updated, start,
-                state is JobState.本轮结束 or JobState.中断 && start <= modified ? modified : null));
+                state is JobState.本轮结束 or JobState.中断 && start <= modified ? modified : null)
+            { IncompleteName = project == "未分组" ? row.Get("title")?.Length > 200 : clipped });
         }
         return jobs;
     }

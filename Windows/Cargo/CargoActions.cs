@@ -16,21 +16,23 @@ internal static partial class Cargo
 
     private sealed partial class Board
     {
-        private static void Add(ContextMenu menu, string title, Action click, string? key = null)
+        private static MenuItem Add(ItemsControl menu, string title, Action click, string? key = null)
         {
             var item = new MenuItem { Header = title, InputGestureText = key ?? "", Padding = new Thickness(10, 5, 10, 5) };
             item.Click += (_, _) => Guard(click);
             menu.Items.Add(item);
+            return item;
         }
 
         private ContextMenu Groups()
         {
             var menu = new ContextMenu();
             void Filter(string group) { groupName = group; Refresh(); }
-            Add(menu, "所有资料组", () => Filter(""));
+            Add(menu, "所有资料组", () => Filter("")).IsChecked = groupName.Length == 0;
             foreach (var g in Data.Entries.Select(i => i.Group).Where(g => g.Length > 0).Distinct().Order())
-                Add(menu, g, () => Filter(g));
-            if (selected.Count > 0) Add(menu, "将已选资料存为一组…", Group);
+                Add(menu, g, () => Filter(g)).IsChecked = groupName == g;
+            menu.Items.Add(new Separator());
+            Add(menu, "将已选资料存为一组…", Group).IsEnabled = selected.Count > 0;
             return menu;
         }
 
@@ -67,15 +69,21 @@ internal static partial class Cargo
             Add(menu, "添加文件夹…", ChooseFolders);
             if (rows.Count > 0) Add(menu, "全选", SelectAll, "Ctrl + A");
             if (Data.State.Bin.Count > 0) Add(menu, "撤销移出", Undo, "Ctrl + Z");
-            if (Data.Entries.Count > 1) Add(menu, "检查全部重复文件", () => Compare(false));
+            menu.Items.Add(new Separator());
+            Add(menu, "检查全部重复文件", () => Compare(false)).IsEnabled = Data.Entries.Count > 1 && !Busy;
             if (Data.Duplicates.Count > 0) Add(menu, $"选中重复副本（{Data.Duplicates.Count}）", () =>
             {
+                ResetFilter();
                 selected = [.. Data.Duplicates];
-                selected.IntersectWith(rows.Select(i => i.Id));
+                lead = rows.FirstOrDefault(i => selected.Contains(i.Id))?.Id;
                 MarkSelection();
                 RevealSelection();
-                if (selected.Count < Data.Duplicates.Count) Notify("部分重复项被当前筛选隐藏。");
             });
+            var cleanup = new MenuItem { Header = "自动清理未固定的资料", IsEnabled = !Data.Locked };
+            foreach (var days in new[] { 0, 1, 3, 7, 30 })
+                Add(cleanup, days == 0 ? "不自动清理" : $"保留 {days} 天",
+                    () => Data.Save(Data.State with { Days = days })).IsChecked = Data.State.Days == days;
+            menu.Items.Add(cleanup);
             if (small) Add(menu, listMode ? "切换到网格" : "切换到列表", () => { listMode = !listMode; Refresh(); });
             return menu;
         }
@@ -84,7 +92,7 @@ internal static partial class Cargo
         {
             var menu = new ContextMenu();
             var items = Picked;
-            void Output(string label, ExportKind mode) => Add(menu, label + "…", () =>
+            void Output(string label, ExportKind mode, ItemsControl? parent = null) => Add(parent ?? menu, label + "…", () =>
             {
                 if (ChooseDestination("选择导出位置") is not { } directory) return;
                 Queue(async () =>
@@ -106,14 +114,17 @@ internal static partial class Cargo
                 if (items.All(i => i.Kind == Kind.Pdf)) Output("逐页拆分 PDF", ExportKind.Split);
                 if (items.All(i => i.Kind == Kind.Image))
                 {
+                    var image = new MenuItem { Header = "图片处理" };
+                    menu.Items.Add(image);
                     if (items.Count > 1)
                     {
-                        Output("横向拼接", ExportKind.Horizontal);
-                        Output("纵向拼接", ExportKind.Vertical);
+                        Output("横向拼接", ExportKind.Horizontal, image);
+                        Output("纵向拼接", ExportKind.Vertical, image);
+                        image.Items.Add(new Separator());
                     }
-                    Output("缩小至最长边 1600 像素", ExportKind.Smaller);
-                    Output("转换为 PNG", ExportKind.Png);
-                    Output("转换为 JPEG", ExportKind.Jpeg);
+                    Output("缩小至最长边 1600 像素", ExportKind.Smaller, image);
+                    Output("转换为 PNG", ExportKind.Png, image);
+                    Output("转换为 JPEG", ExportKind.Jpeg, image);
                     Output("识别图片文字", ExportKind.Ocr);
                 }
             }
@@ -149,7 +160,8 @@ internal static partial class Cargo
             if (ids.Count == 0) return;
             var first = Picked[0];
             var initial = ids.Count > 1 ? "" : first.Kind == Kind.Folder ? first.Name : Path.GetFileNameWithoutExtension(first.Name);
-            var stem = Ui.Prompt("重命名", ids.Count == 1 ? "保留原始扩展名" : "按当前顺序添加编号和原始扩展名", initial);
+            var stem = Editor(ids.Count == 1 ? "重命名" : "批量重命名", ids.Count == 1
+                ? "保留文件扩展名，原文件不受影响。" : "按当前顺序追加编号 01、02…，保留文件扩展名。", initial, "保存", false);
             if (stem != null) Change(() => Data.Rename(ids, stem), $"已重命名 {ids.Count} 件资料。", ids);
         }
 
@@ -157,7 +169,7 @@ internal static partial class Cargo
         {
             var ids = Ids.ToHashSet();
             if (ids.Count == 0) return;
-            if (Ui.Prompt("存为资料组", "输入组名，留空可移出资料组。", Picked[0].Group)?.Trim() is not { } name) return;
+            if (Editor("存为资料组", "同一组的资料可以在「资料组」里一起取用。", Picked[0].Group, "保存", false, true)?.Trim() is not { } name) return;
             if (name.Length > 80) { Notify("组名最多 80 个字符。"); return; }
             Change(() => Data.Update(ids, i => i with { Group = name }), name.Length > 0 ? $"已保存到「{name}」" : "已移出资料组");
         }
@@ -179,48 +191,114 @@ internal static partial class Cargo
             if (Data.State.Bin.Count > 0) Change(() => Data.Undo(DateTime.UtcNow), "已恢复资料。");
         }
 
-        private string? Editor(string title, string detail, string text, string confirm)
+        private string? Editor(string title, string detail, string text, string confirm, bool multiline = true, bool groups = false)
         {
+            bool tasks = title == "从文字提取待办";
             var editor = Ui.Input(text);
-            editor.AcceptsReturn = true;
-            editor.TextWrapping = TextWrapping.Wrap;
-            editor.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            editor.VerticalContentAlignment = VerticalAlignment.Top;
+            editor.AcceptsReturn = multiline;
+            editor.TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap;
+            editor.VerticalScrollBarVisibility = multiline ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
+            editor.VerticalContentAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center;
+            editor.Margin = new Thickness(0);
+            editor.Padding = new Thickness(multiline ? 6 : 5, multiline ? 6 : 2, 5, multiline ? 6 : 2);
+            editor.Height = tasks ? double.NaN : multiline ? 166 : 24;
+            editor.BorderThickness = new Thickness(1);
             var dialog = new Window
             {
                 Title = title,
-                Width = 456,
-                Height = 346,
-                MinWidth = 360,
-                MinHeight = 250,
+                Width = tasks ? 420 : 350,
+                Height = tasks ? 356 : double.NaN,
+                SizeToContent = tasks ? SizeToContent.Manual : SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
                 Owner = Window.GetWindow(this),
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                ShowInTaskbar = false
+                ShowInTaskbar = false,
+                Background = Ui.Tone("#F6F5F5", "#282828")
             };
-            var layout = new DockPanel { Margin = new Thickness(18) };
-            var caption = Ui.Text(detail, 14, Ui.Ink, true);
-            caption.Margin = new Thickness(4, 0, 4, 9);
+            var layout = new DockPanel { Margin = new Thickness(20) };
+            FrameworkElement caption = tasks ? Line(detail, 13, Label, true) :
+                Caption(groups ? "stack" : "pencil", title, 13, Rose, 15, true, 6);
+            caption.Margin = new Thickness(0, 0, 0, 15);
             DockPanel.SetDock(caption, Dock.Top);
             layout.Children.Add(caption);
             var ok = Ui.Btn(confirm, () => dialog.DialogResult = true, true);
+            ok.IsDefault = !multiline;
             ok.IsEnabled = !string.IsNullOrWhiteSpace(editor.Text);
             editor.TextChanged += (_, _) => ok.IsEnabled = !string.IsNullOrWhiteSpace(editor.Text);
             var cancel = Ui.Btn("取消", () => dialog.DialogResult = false);
             cancel.IsCancel = true;
-            var buttons = Ui.Row(cancel, ok);
-            buttons.HorizontalAlignment = HorizontalAlignment.Right;
+            var buttons = new DockPanel { Margin = new Thickness(-3, 12, -3, -3) };
+            var actions = Ui.Row(cancel, ok);
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+            DockPanel.SetDock(actions, Dock.Right);
+            buttons.Children.Add(actions);
+            if (groups)
+            {
+                var unlink = Ui.Btn("移出资料组", () => { editor.Clear(); dialog.DialogResult = true; });
+                unlink.HorizontalAlignment = HorizontalAlignment.Left;
+                buttons.Children.Add(unlink);
+            }
             DockPanel.SetDock(buttons, Dock.Bottom);
             layout.Children.Add(buttons);
-            layout.Children.Add(editor);
-            dialog.Content = layout;
-            dialog.Loaded += (_, _) => editor.Focus();
+            if (multiline) layout.Children.Add(editor);
+            else
+            {
+                var field = new DockPanel();
+                var names = Data.Entries.Select(i => i.Group).Where(s => s.Length != 0).Distinct().Order().ToList();
+                if (groups && names.Count > 0)
+                {
+                    Button prior = null!;
+                    prior = Ui.Btn("已有分组", () =>
+                    {
+                        var menu = new ContextMenu();
+                        foreach (string name in names) Add(menu, name, () => { editor.Text = name; editor.Focus(); });
+                        OpenMenu(prior, menu);
+                    });
+                    prior.Content = Spaced(6, Line("已有分组", 12), Glyph("chevron.down", 10, Secondary));
+                    prior.Margin = new Thickness(7, 0, 0, 0);
+                    DockPanel.SetDock(prior, Dock.Right);
+                    field.Children.Add(prior);
+                }
+                field.Children.Add(editor);
+                var note = Ui.Text(detail, 11, Secondary);
+                note.Margin = new Thickness(0, 14, 0, 0);
+                layout.Children.Add(Ui.Col(field, note));
+            }
+            if (tasks) dialog.Content = layout;
+            else
+            {
+                dialog.WindowStyle = WindowStyle.None;
+                dialog.AllowsTransparency = true;
+                dialog.Background = Brushes.Transparent;
+                dialog.Content = new Border
+                {
+                    Child = layout,
+                    Background = Ui.Tone("#F7F6F6", "#303030"),
+                    BorderBrush = Ui.Tone("#D6D4D4", "#525151"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12)
+                };
+                caption.MouseLeftButtonDown += (_, e) =>
+                {
+                    if (e.LeftButton == MouseButtonState.Pressed) dialog.DragMove();
+                };
+            }
+            dialog.Loaded += (_, _) => { editor.Focus(); if (!multiline) editor.SelectAll(); };
+            dialog.PreviewKeyDown += (_, e) =>
+            {
+                if (ok.IsEnabled && e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+                {
+                    e.Handled = true;
+                    dialog.DialogResult = true;
+                }
+            };
             return dialog.ShowDialog() == true ? editor.Text : null;
         }
 
         private void Edit(Item item)
         {
             if (PreviewIds.Contains(item.Id)) { Notify("请先关闭正在使用这份资料的任务预览。"); return; }
-            if (Editor("编辑内容", item.Name, item.Text ?? "", "保存") is { } text)
+            if (Editor(item.Kind == Kind.Link ? "编辑链接" : "编辑文字", item.Name, item.Text ?? "", "保存") is { } text)
                 Change(() => Data.Edit(item, text), "已保存。", [item.Id]);
         }
 

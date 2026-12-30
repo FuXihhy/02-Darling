@@ -45,6 +45,23 @@ internal static partial class Connect
             Credentials.Scope(ds, ChatHttp.Target(ds), true) != Credentials.Scope(ds, ChatHttp.Target(ds)), "凭据范围");
         Credentials.Change(account, null);
         Check(Credentials.Read(account) == "", "移除凭据");
+        var limit = new string('B', 2048);
+        foreach (var kind in new[] { open, ds, generic })
+        {
+            var profile = kind == generic ? new ModelProfile("model", api.AbsoluteUri) : ModelProfile.Default(kind);
+            string scope = Credentials.Scope(kind, ChatHttp.Target(kind, profile.Endpoint));
+            Credentials.Change(scope, " " + limit + "\n");
+            Check(Credentials.Read(scope) == limit, $"M05 {kind} 接受 2048 字节");
+            Reject(() => Credentials.Change(scope, limit + "C"), $"M05 {kind} 拒绝 2049 字节");
+            Reject(() => Credentials.Change(scope, "ab\u007f"), $"M05 {kind} 拒绝控制字符");
+            Reject(() => Credentials.Change(scope, "ab中文"), $"M05 {kind} 拒绝非 ASCII 字符");
+            Check(Credentials.Read(scope) == limit, $"M05 {kind} 保留旧凭据");
+            using var query = ChatHttp.Request(kind, profile, prompt, " " + limit + "\n");
+            Check(query.Headers.Authorization?.Parameter == limit, $"M05 {kind} 请求长度上限");
+            Reject(() => ChatHttp.Request(kind, profile, prompt, limit + "C"), $"M05 {kind} 拒绝过长请求密钥");
+            Credentials.Change(scope, null);
+        }
+        CheckInvalidReplacement(limit + "C");
         using (var query = ChatHttp.Request(local, ModelProfile.Default(local), prompt, fake))
             Check(query.Headers.Authorization == null && query.RequestUri?.AbsoluteUri == "http://127.0.0.1:11434/v1/chat/completions", "本机免密钥");
         using (var query = ChatHttp.Request(open, ModelProfile.Default(open), prompt, fake))
@@ -64,7 +81,26 @@ internal static partial class Connect
         Check(ChatHttp.Parse(Bytes("""{"choices":[{"finish_reason":"stop","message":{"content":"<think>private</think> 在呢"}}]}"""), ds) == "在呢", "过滤推理文本");
         Reject(() => ChatHttp.Parse(Bytes("""{"choices":[{"finish_reason":"length","message":{"content":"private"}}]}"""), ds), "截断回复");
         Reject(() => ChatHttp.Parse(new byte[524289], open), "超长回复");
-        Check(Short("备份 /Volumes/Team/secret.pdf") == "" && Short(@"看 D:\work\file") == "" && Short("组会") == "组会", "路径过滤");
+        var later = DateTime.Today.AddDays(1).AddHours(14);
+        foreach (string title in new[] {
+            "备份 /Volumes/Example/demo.pdf", @"归档 D:\Examples\demo.pdf", @"共享 \\server\example",
+            "读 ~/demo", "检查 https://example.invalid", "同步thr_sample的内容", "同步THR_sample的内容",
+            "整理00000000-0000-4000-8000-000000000003的笔记", "复核 " + new string('x', 60) + "/private",
+            "检查 ／例子", "检查 ＼例子", "附带ＴＨＲ＿sample", "保留正常标题" })
+        {
+            bool safe = title == "保留正常标题";
+            var task = new Job("thr_sample", "example", title, null, 运行中, later, later, null, Questions: 2);
+            string hiddenTime = AgendaLine(1, later, false, null);
+            string hiddenState = WorkLine(task, false);
+            string suffix = safe ? " · " + title : "";
+            Check(hiddenTime.Length > 2 && AgendaLine(1, later, false, title) == hiddenTime + suffix,
+                "M06 隐藏路径和会话标识，保留日程时间");
+            Check(hiddenState.Contains("运行中 · 待答 2") && WorkLine(task, true) == hiddenState + suffix &&
+                WorkLine(task with { Project = "未分组", Title = title }, true) == hiddenState + suffix,
+                "M06 隐藏项目或对话中的路径和标识，保留工作状态");
+        }
+        Check(Short("  组会\t安排  ") == "组会 安排" &&
+            Short(new string('甲', 49) + "😊乙") == new string('甲', 49) + "😊", "M06 标题按完整字符截断");
         turns.Add(new("普通", "答复", null));
         turns.Add(new("单次数据", "包含摘要的回复", "工作"));
         attachment = new("今天", "14:00");
@@ -102,9 +138,22 @@ internal static partial class Connect
         var agyReader = new ChatCLI.ReplyReader(true, null);
         agyReader.Consume(Bytes("""{"event":"result","result":{"status":"SUCCESS","response":"已收到"}}"""));
         Check(agyReader.Finish() == "已收到", "agy 事件");
-        var cli = ChatCLI.CodexArgs(["one.png"]);
-        Check(cli.Contains("read-only") && cli.Contains("features.shell_tool=false") && cli.Contains("--image")
-            && !cli.Contains("--web-search") && !cli.Contains("--ephemeral") && cli[^1] == "-", "暂存舱命令");
+        var cli = ChatCLI.CodexArgs([]);
+        var chat = ChatCLI.ChatArgs("");
+        Check(chat.Count(a => a == "--ephemeral") == 1 && !cli.Contains("--ephemeral") && chat[^1] == "-" &&
+            cli[^2..].SequenceEqual(["--", "-"]) && chat[..^1].Where(a => a != "--ephemeral").SequenceEqual(cli[..^2]),
+            "模型对话与暂存舱共用受限配置，分别使用临时和可返回会话");
+        Check(chat.Take(7).SequenceEqual(["--no-daemon", "-a", "never", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config"]) &&
+            chat[7..9].SequenceEqual(["--sandbox", "read-only"]) &&
+            !chat.Any(a => a is "--web-search" or "--no-read-memories" or "--no-subagents" or "--disable"), "兼容旧版 Codex 参数");
+        foreach (string config in new[] { "web_search=\"disabled\"", "project_doc_max_bytes=0", "skills.bundled.enabled=false",
+            "skills.include_instructions=false", "mcp_servers={}", "features.shell_tool=false", "features.apps=false",
+            "features.plugins=false", "features.hooks=false", "features.memories=false", "features.multi_agent=false",
+            "features.multi_agent_v2=false", "features.browser_use=false", "features.computer_use=false", "features.image_generation=false" })
+            Check(chat.Zip(chat.Skip(1)).Any(p => p.First == "-c" && p.Second == config), "Codex 受限配置 " + config);
+        Check(ChatCLI.CodexArgs(["one.png", "含空格 two.png"])[^6..].SequenceEqual(
+            ["--image", "one.png", "--image", "含空格 two.png", "--", "-"]) &&
+            ChatCLI.ChatArgs("model")[^3..].SequenceEqual(["--model", "model", "-"]), "图片和指定模型参数");
         Check(!Job.Valid("thr_valid/../../other") && Job.Valid("thr_valid"), "会话导航");
 
         string folder = Path.Combine(Hub.Root, "synthetic-jobs-" + Guid.NewGuid().ToString("N"));
@@ -150,6 +199,21 @@ internal static partial class Connect
         var finished = Read();
         Check(Changes([running], [finished], now.AddSeconds(-2), now) == "completed" &&
             Changes([finished], [finished], now, now) == null && Changes([], [finished], null, now) == null, "状态变更去重");
+        SyntheticDb(state, $"""
+            ALTER TABLE threads ADD COLUMN project_id TEXT;
+            CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT);
+            INSERT INTO projects VALUES('fixture','{new string('甲', 120)}/private');
+            UPDATE threads SET project_id='fixture' WHERE id='{id}';
+            """);
+        var clipped = Read();
+        Check(clipped.Project.Length == 120 && clipped.IncompleteName && WorkLine(clipped, true) == WorkLine(clipped, false),
+            "M06 本机项目预览先截断时，不分享未经完整检查的名称");
+        SyntheticDb(state, $"UPDATE projects SET name='{new string('甲', 120)}';");
+        var exact = Read();
+        Check(!exact.IncompleteName && WorkLine(exact, true).EndsWith(new string('甲', 50)), "M06 未截断的普通项目名");
+        SyntheticDb(state, $"UPDATE threads SET project_id=NULL,cwd=NULL,name='{new string('乙', 200)}/private';");
+        var longTitle = Read();
+        Check(longTitle.IncompleteName && WorkLine(longTitle, true) == WorkLine(longTitle, false), "M06 对话名超过本机预览长度");
         string agy = Path.Combine(folder, "conversation_summaries.db");
         SyntheticDb(agy, $"""
             CREATE TABLE conversation_summaries(conversation_id TEXT,title TEXT,workspace_uris TEXT,status TEXT,
@@ -167,6 +231,90 @@ internal static partial class Connect
         clock.Apply([done], now.AddSeconds(9));
         var renamed = clock.Apply([done with { End = now.AddSeconds(20), Title = "已改名" }], now.AddSeconds(20)).Single();
         Check(renamed.End == done.End && renamed.Elapsed(now.AddSeconds(20)) == "00:09", "完成后更名不重置耗时");
+
+        // Exercise the same templates and card metrics as production, with no
+        // visible window, real index or provider. Do not persist the sample rows.
+        var oldPreferences = prefs;
+        var oldRows = current;
+        var oldCards = cards;
+        try
+        {
+            prefs = new Preferences { Codex = true, Agy = true };
+            current = cards = [finished, done, running, initial];
+            var ticker = new List<Action>();
+            var work = FloatContent(cards, 4, ticker);
+            work.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Check(work.DesiredSize is { Width: 316, Height: > 330 and < 500 } && ticker.Count == 4, "工作卡片尺寸");
+            foreach (var tick in ticker) tick();
+            var visible = new Rect(120, 160, work.DesiredSize.Width, work.DesiredSize.Height);
+            var bubble = new Rect(510, 48, 64, 49);
+            var start = FoldFrame(visible, bubble, 0);
+            var mid = FoldFrame(visible, bubble, .5);
+            var end = FoldFrame(visible, bubble, 1);
+            Check(start.Opacity == 0 && bubble.Contains(start.Bounds) && end.Opacity == 1 &&
+                Math.Abs(end.Bounds.Top - visible.Top) < .001 && end.Bounds.Width == visible.Width &&
+                mid.Opacity is > 0 and < 1 && mid.Bounds.Width > start.Bounds.Width &&
+                Math.Abs(mid.Bounds.Width / mid.Bounds.Height - visible.Width / visible.Height) < 1e-6, "折叠轨迹");
+            var page = Jobs();
+            page.Measure(new Size(680, 530));
+            page.Arrange(new Rect(0, 0, 680, 530));
+            foreach (var provider in Enum.GetValues<Provider>())
+            {
+                prefs.Source = provider;
+                var fields = ModelSettings();
+                fields.Measure(new Size(590, 500));
+                Check(fields.DesiredSize.Height is > 65 and < 380, "模型设置 " + provider);
+            }
+            prefs.Names = false;
+            Check(Project(running) == "" && !JobHelp(running).Contains("合成任务"), "浮窗隐藏名称");
+        }
+        finally
+        {
+            prefs = oldPreferences;
+            current = oldRows;
+            cards = oldCards;
+        }
+    }
+
+    // Exercise the real Save button with a pending profile edit. Validating
+    // only in the credential store would already have discarded the draft.
+    static void CheckInvalidReplacement(string replacement)
+    {
+        static IEnumerable<DependencyObject> Children(DependencyObject node)
+        {
+            yield return node;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                foreach (var part in Children(VisualTreeHelper.GetChild(node, i))) yield return part;
+        }
+        if (!Hub.Testing) throw new InvalidOperationException();
+        var previous = prefs;
+        string previousDraft = draft;
+        const Provider kind = Provider.OpenAI;
+        var scope = Credentials.Scope(kind, ChatHttp.Target(kind));
+        try
+        {
+            Credentials.Change(scope, "old-fixture");
+            draft = "尚未发送";
+            prefs = new Preferences { Source = kind };
+            var fields = ModelSettings();
+            fields.Measure(new Size(640, 480));
+            fields.Arrange(new Rect(0, 0, 640, 480));
+            fields.UpdateLayout();
+            var controls = Children(fields).ToArray();
+            controls.OfType<TextBox>().Single().Text = "edited-model";
+            controls.OfType<PasswordBox>().Single().Password = replacement;
+            var save = controls.OfType<Button>().Single(b => b.Content as string == "保存");
+            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (draft != "尚未发送" || Credentials.Read(scope) != "old-fixture" || prefs.Profile(kind) != ModelProfile.Default(kind)
+                || !controls.OfType<TextBlock>().Any(b => b.Visibility == Visibility.Visible && b.Text.Contains("2048")))
+                throw new InvalidOperationException("M05 无效密钥必须保留旧密钥、模型和未发送的草稿，并提示长度限制。");
+        }
+        finally
+        {
+            Credentials.Change(scope, null);
+            prefs = previous;
+            draft = previousDraft;
+        }
     }
 
     [DllImport("winsqlite3.dll")] static extern int sqlite3_open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out IntPtr db);

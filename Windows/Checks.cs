@@ -18,9 +18,11 @@ internal static partial class Hub
     static void Capture(FrameworkElement item, string name, bool write)
     {
         item.UpdateLayout();
-        int w = (int)Math.Ceiling(item.ActualWidth), h = (int)Math.Ceiling(item.ActualHeight);
+        double scale = write && name is "dashboard" or "head-stroke" or "orbit" or "sleepy" or "pat" or "speech" or "focus" or "sound" ? 2 : 1;
+        int w = (int)Math.Ceiling((item.ActualWidth + item.Margin.Left + item.Margin.Right) * scale),
+            h = (int)Math.Ceiling((item.ActualHeight + item.Margin.Top + item.Margin.Bottom) * scale);
         Assert(w > 0 && h > 0 && w < 6000 && h < 5000, "empty or oversized " + name);
-        var bmp = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        var bmp = new RenderTargetBitmap(w, h, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
         bmp.Render(item);
         var pixels = new int[w * h]; bmp.CopyPixels(pixels, w * 4, 0);
         Assert(pixels.Any(p => p != 0) && pixels.Any(p => p != pixels[0]), "empty image " + name);
@@ -118,7 +120,9 @@ internal static partial class Hub
                 Present(true); Assert(!pet.IsVisible, "presentation"); Present(false);
                 Play("nod"); await Task.Delay(1350);
                 Assert(action == "" && actor.IsVisible, "animation timer");
-                O.Favorites.Add("tilt"); Resize(265);
+                O.Favorites.Add("tilt");
+                O.Edge = "top"; Position(false); Resize(265);
+                Assert(pet.Top == WorkArea(PetBounds).Top && actor.Edge == "top", "keep top edge while resizing");
                 Quit();
             }
             catch (Exception ex) { failure = ex; quitting = true; Application.Current.Shutdown(1); }
@@ -128,9 +132,9 @@ internal static partial class Hub
         if (failure != null) throw failure;
         Assert(exit == 0 && finished, "exit");
         var saved = Load("desktop.json", new Options());
-        Assert(saved.Height == 265 && saved.Favorites.Contains("tilt") && File.Exists(Path.Combine(Root, "planner-v1.json")), "shutdown persistence");
+        Assert(saved.Height == 265 && saved.Edge == "top" && saved.Top == pet.Top && saved.Favorites.Contains("tilt") && File.Exists(Path.Combine(Root, "planner-v1.json")), "shutdown persistence");
         RemoveTestData();
-        Console.WriteLine("PASS Windows lifecycle · background / reopen / linked drops / timers / save / clean exit");
+        Console.WriteLine("PASS Windows lifecycle · background / reopen / linked drops / timers / top edge / save / clean exit");
         return 0;
     }
 
@@ -158,6 +162,30 @@ internal static partial class Hub
                 Go(page); Pump(); Frame(); Pump(); Capture((FrameworkElement)Main.Content, page, render);
                 Assert(pageHost.Child!.RenderSize.Width > 300, "page " + page);
             }
+            InteractionChecks(render);
+            foreach (bool focus in new[] { false, true })
+            {
+                if (focus) Sound.Focus(); else Sound.Open();
+                Pump(); var tool = Sound.View(focus)!;
+                Assert(tool.ActualWidth is >= 348 and <= 376, "popover width");
+                Capture(tool, focus ? "focus" : "sound", render); Sound.CloseTools();
+            }
+            var sample = OrbitSample(.7); sample.Measure(new Size(512, 208)); sample.Arrange(new Rect(0, 0, 512, 208));
+            Capture(sample, "orbit", render);
+            var speech = Speech("你一来，我就开心了。", false); speech.Measure(new Size(330, 150)); speech.Arrange(new Rect(speech.DesiredSize));
+            Capture(speech, "speech", render);
+            foreach (double scale in new[] { .55, .70, 1.20 })
+                foreach (var location in new[] { new Point(0, 0), new Point(500, 50), new Point(1000, 407) })
+                {
+                    var area = new Rect(0, 0, 1220, 720);
+                    var arc = OrbitArc.Fit(new Rect(location, new Size(206, 288)), "", area, scale, Rect.Empty);
+                    for (int k = 0; k < 3; k++)
+                    {
+                        var hit = arc.At(k);
+                        Assert(Rect.Inflate(area, -arc.Hit, -arc.Hit).Contains(hit), "orbit clamped");
+                        if (k > 0) Assert((hit - arc.At(k - 1)).Length > arc.Hit * 2, "orbit actions separated");
+                    }
+                }
             Go("我的 02"); Resize(600); Assert(O.Height == 520, "maximum size"); Resize(2); Assert(O.Height == 120, "minimum size"); Resize(242);
             var first = Cargo.Items().First();
             Planner.AddTasks(["整理实验数据", "记录结论"], [first.Id]); Pump();
@@ -165,12 +193,13 @@ internal static partial class Hub
             Capture((FrameworkElement)Main.Content, "handoff", render);
             Visible(false); Assert(!pet.IsVisible, "hidden"); Visible(true); Assert(pet.IsVisible, "recall");
             Present(true); Assert(!pet.IsVisible && !Sound.Playing, "presentation"); Present(false);
+            O.Mode = 2; Go("设置"); Pump(); Capture((FrameworkElement)Main.Content, "model", render);
             O.Mode = 1; Go("设置"); Pump(); Capture((FrameworkElement)Main.Content, "local", render);
             Go("我的 02"); Tick(); Pump();
             Console.WriteLine("PASS production windows · 7 tabs, presentation, recall, size, cargo to task");
             quitting = true; Finish(); Main.Close(); pet.Close();
             if (!render) RemoveTestData();
-            Console.WriteLine("PASS 02 · Darling for Windows 0.1.0 (41)");
+            Console.WriteLine("PASS 02 · Darling for Windows 0.1.0 (42)");
             return 0;
         }
         catch (Exception ex)

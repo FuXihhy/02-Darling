@@ -38,37 +38,45 @@ internal static partial class Connect
     {
         if (!DraftEnabled || Hub.Presenting) { Hub.Say("请先在设置中开启日程草稿，并结束演示隐藏。"); return; }
         if (draftWindow != null) { draftWindow.Activate(); return; }
-        const Provider kind = Provider.DeepSeek;
-        string scope = Credentials.Scope(kind, ChatHttp.Target(kind), true);
         var window = draftWindow = new Window
         {
             Title = "DeepSeek · 一句话安排",
             Owner = Active,
-            Width = 530,
-            MaxHeight = SystemParameters.WorkArea.Height,
+            Width = 490,
+            MaxHeight = Hub.WorkArea(Hub.PetBounds).Height,
+            ResizeMode = ResizeMode.NoResize,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = Active == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner
         };
+        window.Content = DraftBody(window, text);
+        window.ShowDialog();
+    }
+    static FrameworkElement DraftBody(Window window, string text)
+    {
+        const Provider kind = Provider.DeepSeek;
+        string scope = Credentials.Scope(kind, ChatHttp.Target(kind), true);
         var initial = Input(text);
         initial.AcceptsReturn = true;
         initial.TextWrapping = TextWrapping.Wrap;
-        initial.Height = 100;
+        initial.Height = 68;
+        initial.VerticalContentAlignment = VerticalAlignment.Top;
         initial.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        var prompt = Placeholder(initial, "例如，明天下午三点提醒我参加组会");
         var key = Secret();
+        var password = SecureField(key, "DeepSeek API 密钥");
         var status = Hint("");
         var body = Col();
-        body.Margin = new(20);
+        body.Margin = new(24);
         var content = Col();
         var cancel = Btn("取消", window.Close);
         cancel.IsCancel = true;
         var actions = Row();
-        var footer = Edge(cancel, actions);
+        var footer = Edge(Edge(new Border(), actions), cancel, Dock.Left);
         body.Children.Add(content);
         body.Children.Add(status);
+        body.Children.Add(Gap(0, 10));
         body.Children.Add(footer);
-        window.Content = Scroll(body);
         CancellationTokenSource? pending = null;
-        Schedule? ready = null;
         window.Closed += (_, _) =>
         {
             pending?.Cancel();
@@ -81,7 +89,7 @@ internal static partial class Connect
             {
                 if (mode == 0)
                 {
-                    key.Password = Credentials.Read(scope);
+                    key.Password = Credentials.Read(scope, draft: true);
                     status.Text = key.Password.Length == 0 ? "尚未保存日程草稿密钥。" : "已读取密钥。";
                     return;
                 }
@@ -92,18 +100,36 @@ internal static partial class Connect
             }
             catch (Exception ex) { status.Text = Error(ex); }
         }
+        var save = Small("存入凭据管理器…", () => Manage(1));
+        var manage = Row(Small("从凭据管理器读取", () => Manage(0)), save, Small("删除已存密钥…", () => Manage(2)));
+        var prepare = Btn("预览发送内容", () => { }, true);
+        prepare.Click += (_, _) => Prepare();
+        void CheckFields()
+        {
+            using var password = key.SecurePassword;
+            save.IsEnabled = password.Length != 0;
+            prepare.IsEnabled = save.IsEnabled && !string.IsNullOrWhiteSpace(initial.Text);
+        }
+        key.PasswordChanged += (_, _) => CheckFields();
+        initial.TextChanged += (_, _) => CheckFields();
         void Edit()
         {
             status.Text = "";
             content.Children.Clear();
             actions.Children.Clear();
-            content.Children.Add(Heading("一句话安排"));
-            content.Children.Add(Hint("只处理你输入的一项安排。预览阶段不联网，密钥默认仅本次使用。"));
-            content.Children.Add(initial);
-            content.Children.Add(Edge(key, Hint("DeepSeek API 密钥"), Dock.Left));
-            content.Children.Add(Wrap(Small("读取已存密钥", () => Manage(0)), Small("存入 Windows 凭据管理器", () => Manage(1)),
-                Small("删除已存密钥", () => Manage(2))));
-            actions.Children.Add(Btn("预览发送内容", Prepare, true));
+            content.Children.Add(Label("一句话安排", 18, charcoal, true));
+            content.Children.Add(Gap(0, 16));
+            content.Children.Add(Text("只处理你输入的一项提醒。不会附带备忘、日历或项目动态。", 12.5, secondary));
+            content.Children.Add(Gap(0, 13));
+            content.Children.Add(prompt);
+            content.Children.Add(Gap(0, 10));
+            content.Children.Add(password);
+            content.Children.Add(Gap(0, 10));
+            content.Children.Add(manage);
+            content.Children.Add(Gap(0, 10));
+            content.Children.Add(Hint("默认仅本次使用。预览阶段不会联网。"));
+            actions.Children.Add(prepare);
+            CheckFields();
         }
         void Prepare()
         {
@@ -119,12 +145,21 @@ internal static partial class Connect
                 status.Text = "";
                 content.Children.Clear();
                 actions.Children.Clear();
-                content.Children.Add(Heading("发送前预览"));
-                content.Children.Add(Hint("api.deepseek.com  ·  deepseek-flash  ·  可能产生 API 费用"));
-                var box = Scroll(Col(Text(message), Hint("固定解析指令"), Text(Guidance, 13, Muted)));
-                box.MaxHeight = 272;
-                content.Children.Add(Card(box));
-                content.Children.Add(Hint("点击发送后，将以密钥向 DeepSeek 验证身份并发送以上内容。稍后还需在本地确认日程和提醒。"));
+                content.Children.Add(Label("发送前预览", 18, charcoal, true));
+                content.Children.Add(Gap(0, 16));
+                content.Children.Add(Text("api.deepseek.com  ·  deepseek-flash  ·  可能产生 API 费用", 12.5, secondary));
+                content.Children.Add(Gap(0, 16));
+                var lineBox = TransparentInput(message);
+                lineBox.IsReadOnly = true;
+                var ruleBox = TransparentInput(Guidance);
+                ruleBox.IsReadOnly = true;
+                ruleBox.Foreground = secondary;
+                ruleBox.FontSize = 12.5;
+                var box = Scroll(Col(lineBox, Gap(0, 12), Rule(), Gap(0, 12), Label("固定解析指令", 11.5, charcoal, true), Gap(0, 12), ruleBox));
+                box.Height = 161;
+                content.Children.Add(Round(box, Tone("#F1F0EF", "#353337"), 9, 12, 12));
+                content.Children.Add(Gap(0, 16));
+                content.Children.Add(Text("点击发送后，将以密钥向 DeepSeek 验证身份并发送以上内容。", 12.5));
                 actions.Children.Add(Btn("返回修改", Edit));
                 actions.Children.Add(Btn("发送并生成", async () =>
                 {
@@ -136,8 +171,12 @@ internal static partial class Connect
                     {
                         string response = await ChatHttp.Reply(kind, ModelProfile.Default(kind), preview, secret, request.Token, true);
                         if (request.IsCancellationRequested) return;
-                        ready = ParseDraft(response);
-                        window.Close();
+                        var schedule = ParseDraft(response);
+                        key.Clear();
+                        actions.Children.Clear();
+                        content.Children.Clear();
+                        body.Children.Clear();
+                        body.Children.Add(ReminderEditor(window, schedule, null));
                     }
                     catch (Exception ex) { status.Text = Error(ex); }
                     finally { pending = null; actions.IsEnabled = true; }
@@ -146,7 +185,6 @@ internal static partial class Connect
             catch (Exception ex) { status.Text = Error(ex); }
         }
         Edit();
-        window.ShowDialog();
-        if (ready != null) Planner.Schedule(ready.Title, date: ready.Date, offsets: ready.Offsets, requireReminder: true);
+        return Scroll(body);
     }
 }

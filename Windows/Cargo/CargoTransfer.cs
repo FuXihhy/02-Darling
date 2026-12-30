@@ -146,14 +146,14 @@ internal static partial class Cargo
         await t.Pending;
     }
 
-    private sealed class Transfer
+    private sealed partial class Transfer
     {
         public readonly Window Window = new()
         {
-            Width = 590,
-            Height = 660,
-            MinWidth = 510,
-            MinHeight = 495,
+            Width = 530,
+            Height = 576,
+            MinWidth = 475,
+            MinHeight = 531,
             Title = "交给 Codex",
             WindowStartupLocation = WindowStartupLocation.CenterScreen
         };
@@ -168,19 +168,25 @@ internal static partial class Cargo
         private readonly StackPanel editor;
         private readonly WrapPanel templates = Ui.Wrap();
         private readonly TextBlock state = Ui.Text("", 12, Ui.Muted);
+        private readonly Image spinner = Spinner();
         private readonly CheckBox confirm;
-        private readonly Button send, pack, cancel, close, choose, clear, open, preview;
+        private readonly Button send, pack, cancel, close, choose, clear, open, preview, copy;
+        private readonly TextBlock count = Line("", 13, Label, true);
+        private readonly DockPanel status = new();
+        private readonly TextBlock projectName = Line("独立任务", 13);
         private readonly List<Button> remove = [];
         private CancellationTokenSource? operation;
         private string? project, job;
-        private bool expanded;
+        private bool expanded, background;
+        private Guid[]? released;
+        private string releasedStatus = "";
         private Brief? brief;
         public Task Pending { get; private set; } = Task.CompletedTask;
         public bool Running { get; private set; }
         public bool Packing { get; private set; }
 
         public bool Same(List<Item> selected, Guid? taskId) => todo == taskId &&
-            items.Select(i => i.Id).SequenceEqual(selected.Select(i => i.Id));
+            (released ?? items.Select(i => i.Id).ToArray()).SequenceEqual(selected.Select(i => i.Id));
 
         public Transfer(List<Item> selection, string title, Guid? taskId)
         {
@@ -190,32 +196,44 @@ internal static partial class Cargo
             PreviewIds.UnionWith(items.Select(i => i.Id));
             prompt = Ui.Input(Drafts.GetValueOrDefault(key) ?? title);
             prompt.AcceptsReturn = true;
-            prompt.MinHeight = 85;
+            prompt.MinHeight = 98;
             prompt.MaxHeight = 190;
+            prompt.Margin = new Thickness(0, 0, 0, 9);
+            prompt.Padding = new Thickness(8);
+            prompt.BorderThickness = new Thickness(0);
             prompt.TextWrapping = TextWrapping.Wrap;
             prompt.VerticalContentAlignment = VerticalAlignment.Top;
             prompt.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             body.Height = 175;
+            body.FontSize = 12;
             body.Visibility = reply.Visibility = Visibility.Collapsed;
-            confirm = Ui.Check("疑似包含密钥或本机路径，我已检查并同意发送", false, _ => Update());
-            confirm.Foreground = Ui.Red;
-            var root = new DockPanel { Margin = new Thickness(19) };
-            var titleRow = new DockPanel();
-            choose = Ui.Btn("独立任务 ▾", () => Guard(Choose));
+            confirm = Ui.Check("内容疑似包含密钥或本机路径，我已检查并同意发送", false, _ => Update());
+            confirm.Foreground = Ui.Tone("#BF7100", "#FFB04B");
+
+            var root = new DockPanel { Margin = new Thickness(20) };
+            Window.Background = Ui.Tone("#F6F5F5", "#282828");
+            var titleRow = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+            choose = Ui.Btn("", () => Guard(Choose));
+            projectName.MaxWidth = 138;
+            projectName.Margin = new Thickness(6, 0, 0, 0);
+            choose.Content = Ui.Row(Glyph("folder", 15, Label), projectName);
             choose.ToolTip = "选择项目目录，默认使用独立的本机工作目录";
-            clear = Ui.Btn("✕", () => { project = null; Update(); });
-            clear.ToolTip = "恢复独立任务";
+            clear = IconButton("xmark", "恢复独立任务", () => { project = null; Update(); }, 24, Label, IconFill, 13);
+            clear.Margin = new Thickness(5, 0, 0, 0);
             DockPanel.SetDock(clear, Dock.Right);
             DockPanel.SetDock(choose, Dock.Right);
             titleRow.Children.Add(clear);
             titleRow.Children.Add(choose);
-            titleRow.Children.Add(Ui.Text("新建 Codex 对话", 19, Ui.Ink, true));
+            var plane = Glyph("paperplane", 18, Rose);
+            plane.Margin = new Thickness(0, 0, 9, 0);
+            titleRow.Children.Add(plane);
+            titleRow.Children.Add(Line("新建 Codex 对话", 16, Label, true));
             DockPanel.SetDock(titleRow, Dock.Top);
             root.Children.Add(titleRow);
 
             open = Ui.Btn("打开会话", () => { if (job != null) Connect.OpenJob(job); });
             pack = Ui.Btn("本地打包…", () => Guard(Pack));
-            var copy = Ui.Btn("复制说明", () => Guard(() =>
+            copy = Ui.Btn("复制说明", () => Guard(() =>
             {
                 if (prompt.Text.Length > 0 && !Hub.Testing) Clipboard.SetText(prompt.Text);
                 SetState("已复制任务说明。");
@@ -223,34 +241,58 @@ internal static partial class Cargo
             cancel = Ui.Btn("停止", Cancel);
             close = Ui.Btn("关闭", Window.Close);
             send = Ui.Btn("确认发送", () => Guard(Submit), true);
-            var buttons = Ui.Wrap(pack, copy, cancel, close, send);
-            buttons.HorizontalAlignment = HorizontalAlignment.Right;
-            var status = new DockPanel { Margin = new Thickness(5, 6, 4, 6) };
+            foreach (var button in new[] { pack, copy, cancel, close, send, choose, open })
+            {
+                button.Margin = new Thickness(3, 0, 3, 0);
+                button.Padding = new Thickness(10, 2, 10, 3);
+                button.MinHeight = 23;
+            }
+            var buttons = new DockPanel { Margin = new Thickness(-3, 12, -3, 0) };
+            var right = Ui.Row(cancel, close, send);
+            DockPanel.SetDock(right, Dock.Right);
+            buttons.Children.Add(right);
+            buttons.Children.Add(Ui.Row(pack, copy));
+            status.Margin = new Thickness(0, 9, 0, 0);
             DockPanel.SetDock(open, Dock.Right);
             status.Children.Add(open);
+            status.Children.Add(spinner);
             status.Children.Add(state);
-            var footer = Ui.Col(status, buttons);
+            var rule = new Border { Height = 1, Background = Ui.Tone("#20000000", "#20FFFFFF"), Margin = new Thickness(0, 12, 0, 0) };
+            var footer = Ui.Col(status, rule, buttons);
             DockPanel.SetDock(footer, Dock.Bottom);
             root.Children.Add(footer);
 
-            preview = Ui.Btn("查看发送内容", () => { expanded = !expanded; RenderParts(); Update(); });
-            var detail = new DockPanel { Margin = new Thickness(2, 6, 2, 5) };
+            preview = Ui.Link("查看发送内容", () => { expanded = !expanded; RenderParts(); Update(); });
+            var detail = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             DockPanel.SetDock(preview, Dock.Right);
             detail.Children.Add(preview);
-            detail.Children.Add(Ui.Text("将附加的资料", 14, Ui.Ink, true));
+            detail.Children.Add(count);
             foreach (var action in new[] { "总结要点", "对比分析", "整理成笔记", "提取待办" })
-                templates.Children.Add(Ui.Btn(action, () => prompt.AppendText((prompt.Text.Length > 0 ? "\n" : "") + action)));
-            var label = Ui.Text("任务说明", 14, Ui.Ink, true);
-            label.Margin = new Thickness(3, 9, 3, 6);
-            var hint = Ui.Text("仅发送预览中的文件名、文字、链接及图片。图片最长边 2048 像素，网页不会自动访问。"
-                + "项目目录用于会话归属。Codex 可能保存对话并消耗额度。", 12, Ui.Muted);
-            hint.Margin = new Thickness(4, 9, 4, 4);
+            {
+                var button = Ui.Btn(action, () =>
+                {
+                    prompt.AppendText((prompt.Text.Length > 0 ? "\n" : "") + action);
+                    prompt.Focus();
+                    prompt.CaretIndex = prompt.Text.Length;
+                });
+                button.FontSize = 11;
+                button.Margin = new Thickness(0, 0, 8, 0);
+                button.Padding = new Thickness(8, 1, 8, 2);
+                templates.Children.Add(button);
+            }
+            var label = Line("任务说明", 13, Label, true);
+            label.Margin = new Thickness(0, 3, 0, 10);
+            var hint = Ui.Text("只发送上列文件名、文字、链接和图片。网页不自动访问，图片最长边 2048 像素。"
+                + "项目目录仅用于归属，不启用文件读取工具。Codex 可能保存对话并消耗额度。", 11, Secondary);
+            hint.Margin = new Thickness(0, 11, 0, 4);
             editor = Ui.Col(detail, list, body, label, prompt, templates, hint, confirm);
-            if (tool == null) editor.Children.Add(Ui.Text("未找到本机 Codex 命令行工具。仍可本地打包或复制说明。", 12, Ui.Red));
+            editor.Margin = new Thickness(0, 0, 4, 0);
+            if (tool == null) editor.Children.Add(Ui.Text("未找到本机 Codex 命令行工具。可以保存任务包并复制说明。", 12, Ui.Tone("#BF7100", "#FFB04B")));
             var page = new Grid();
             page.Children.Add(Ui.Scroll(editor));
             page.Children.Add(reply);
             root.Children.Add(page);
+
             Window.Content = root;
             prompt.TextChanged += (_, _) => { confirm.IsChecked = false; Update(); };
             Window.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { Window.Close(); e.Handled = true; } };
@@ -259,6 +301,7 @@ internal static partial class Cargo
                 if (Running)
                 {
                     e.Cancel = true;
+                    background = true;
                     Window.Hide();
                     return;
                 }
@@ -272,8 +315,51 @@ internal static partial class Cargo
             Update();
         }
 
+        void ReleasePreview()
+        {
+            if (!background) return;
+            background = false;
+            releasedStatus = state.Text;
+            released = items.Select(i => i.Id).ToArray();
+            PreviewIds.ExceptWith(released);
+            items.Clear(); brief = null; confirm.IsChecked = false;
+            RenderParts();
+        }
+        bool RestoreItems()
+        {
+            if (released == null || reply.Text.Length != 0) return false;
+            var byId = Data.Entries.ToDictionary(i => i.Id);
+            var restored = new List<Item>();
+            foreach (var id in released)
+            {
+                if (!byId.TryGetValue(id, out var entry))
+                {
+                    SetState(releasedStatus + " 部分资料已移除，请恢复资料或重新选择。", true);
+                    return false;
+                }
+                restored.Add(entry);
+            }
+            if (!Available(restored)) return false;
+            PreviewIds.UnionWith(released); items.AddRange(restored); released = null;
+            return true;
+        }
+        bool Available(List<Item> current)
+        {
+            try
+            {
+                foreach (var i in current) _ = Data.Local(i);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                brief = null; SetState("部分资料已丢失或无法读取，请恢复后重新预览。", true);
+                Update(); return false;
+            }
+        }
         public void Activate()
         {
+            background = false;
+            if (RestoreItems()) Prepare(releasedStatus + " 已重新加载资料，请确认后再发送。");
             if (Window.WindowState == WindowState.Minimized) Window.WindowState = WindowState.Normal;
             Window.Show();
             Hub.FollowDesktop(Window, true);
@@ -284,43 +370,67 @@ internal static partial class Cargo
         {
             state.Text = text;
             state.Foreground = error ? Ui.Red : Ui.Muted;
+            status.Visibility = text.Length == 0 && job == null ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void RenderParts()
         {
             list.Children.Clear();
             remove.Clear();
+            count.Text = $"资料 · {items.Count}";
             foreach (var item in items)
             {
                 var part = brief?.Parts.Find(p => p.Item.Id == item.Id);
                 var row = new DockPanel();
-                var button = Ui.Btn("−", () =>
+                var button = IconButton("minus.circle", "本次不附加", () =>
                 {
                     if (Running) return;
                     items.Remove(item);
                     PreviewIds.Remove(item.Id);
                     Prepare();
-                });
-                button.Padding = new Thickness(8, 2, 8, 2);
-                button.ToolTip = "本次不附加";
+                }, 18, Secondary, Brushes.Transparent, 16);
+                button.Margin = new Thickness(5, 0, 0, 0);
                 remove.Add(button);
                 DockPanel.SetDock(button, Dock.Right);
                 row.Children.Add(button);
-                row.Children.Add(Ui.Text(item.Name, 13, Ui.Ink, true));
+                var clip = Glyph("paperclip", 14, Secondary);
+                clip.Margin = new Thickness(0, 0, 7, 0);
+                row.Children.Add(clip);
+                row.Children.Add(Middle(item.Name, 13, Label, FontWeights.Normal));
                 var block = Ui.Col(row);
-                if (part?.Warning != null) block.Children.Add(Ui.Text(part.Warning, 12, Ui.Red));
+                if (part?.Warning != null)
+                {
+                    var warning = Ui.Text(part.Warning, 11, Ui.Tone("#BF7100", "#FFB04B"));
+                    warning.Margin = new Thickness(0, 4, 0, 0);
+                    block.Children.Add(warning);
+                }
                 if (expanded && part?.Image != null)
                 {
                     using var stream = new MemoryStream(part.Image);
                     var image = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-                    block.Children.Add(new Image { Source = image, MaxHeight = 165, Stretch = Stretch.Uniform });
+                    block.Children.Add(new Image
+                    {
+                        Source = image,
+                        MaxHeight = 172,
+                        Stretch = Stretch.Uniform,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Margin = new Thickness(0, 5, 0, 0)
+                    });
                 }
-                list.Children.Add(Ui.Card(block, 7));
+                list.Children.Add(new Border
+                {
+                    Child = block,
+                    Background = Ui.Tone("#0A000000", "#0AFFFFFF"),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(9),
+                    Margin = new Thickness(0, 0, 0, 11)
+                });
             }
         }
 
         private void Update()
         {
+            spinner.Visibility = operation != null ? Visibility.Visible : Visibility.Collapsed;
             var text = brief?.Prompt(prompt.Text) ?? "";
             var sensitive = Sensitive(text);
             confirm.Visibility = sensitive ? Visibility.Visible : Visibility.Collapsed;
@@ -330,10 +440,12 @@ internal static partial class Cargo
             send.Visibility = reply.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             send.ToolTip = Encoding.UTF8.GetByteCount(text) > 256 * 1024 ? "内容超过 256 KB，请分批发送。" : null;
             cancel.Visibility = Running ? Visibility.Visible : Visibility.Collapsed;
-            pack.IsEnabled = operation == null && items.Count != 0;
+            pack.IsEnabled = operation == null && brief != null && released == null && items.Count != 0;
             close.Content = Running ? "后台运行" : "关闭";
             clear.Visibility = project != null ? Visibility.Visible : Visibility.Collapsed;
-            choose.Content = project == null ? "独立任务 ▾" : Path.GetFileName(project);
+            projectName.Text = project == null ? "独立任务" : Path.GetFileName(project);
+            if (project == null) choose.ToolTip = "选择项目目录，默认使用独立的本机工作目录";
+            copy.IsEnabled = prompt.Text.Length > 0;
             choose.IsEnabled = clear.IsEnabled = templates.IsEnabled = !Running;
             prompt.IsReadOnly = Running;
             open.Visibility = job == null ? Visibility.Collapsed : Visibility.Visible;
@@ -382,16 +494,18 @@ internal static partial class Cargo
                         StatusById[job] = next.IsCancellationRequested ? "已停止" : "未完成";
                     Running = Packing = false;
                     operation = null;
+                    ReleasePreview();
                     Update();
                 }
             }
         }
 
-        public void Prepare()
+        public void Prepare(string notice = "")
         {
             brief = null;
             confirm.IsChecked = false;
             RenderParts();
+            if (!Available(items)) return;
             SetState("正在准备预览…");
             var selected = items.ToList();
             Pending = Execute(async token =>
@@ -400,13 +514,13 @@ internal static partial class Cargo
                 token.ThrowIfCancellationRequested();
                 brief = result;
                 RenderParts();
-                SetState(result.Blocked ? "部分资料仅支持本地打包，移除后可发送其他资料。" : "");
+                SetState(result.Blocked ? "部分资料仅支持本地打包，移除后可发送其他资料。" : notice);
             }, false);
         }
 
         private void Pack()
         {
-            if (Running || ChooseDestination("选择任务包保存目录") is not { } target) return;
+            if (Running || released != null || !Available(items) || ChooseDestination("选择任务包保存目录") is not { } target) return;
             var text = prompt.Text;
             Packing = true;
             SetState("正在整理本地资料…");
@@ -420,7 +534,7 @@ internal static partial class Cargo
 
         private void Submit()
         {
-            if (!send.IsEnabled || Running || Unavailable || brief == null || tool == null) return;
+            if (!send.IsEnabled || Running || Unavailable || brief == null || tool == null || !Available(items)) return;
             var root = project ?? Directory.CreateDirectory(Path.Combine(Hub.Root, "Codex Tasks")).FullName;
             PlainPath(root);
             var text = prompt.Text;

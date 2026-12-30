@@ -71,7 +71,10 @@ internal static partial class Cargo
                         var relative = $"资料/{index + 1:000}/{item.Name}";
                         var dest = Path.Combine(result, relative);
                         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                        CopyTree(store.Local(item), dest);
+                        // Text and URL attachments must describe exactly what
+                        // was confirmed, even if a second editor touched the file.
+                        if (item.Kind is Kind.Text or Kind.Link) File.WriteAllText(dest, Payload(item));
+                        else CopyTree(store.Local(item), dest);
                         manifest.Append("- ").AppendLine(relative);
                         if (item.Text != null) manifest.AppendLine().AppendLine(item.Text).AppendLine();
                     }

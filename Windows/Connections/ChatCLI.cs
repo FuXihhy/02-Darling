@@ -68,34 +68,33 @@ internal static class ChatCLI
         return null;
     }
 
-    public static string[] CodexArgs(string[] images) => Args(images, null);
-    static string[] Args(string[] images, string? chatModel)
+    // Build 42 uses one restricted prefix for temporary dialogue and resumable
+    // Cargo threads. Config overrides also work without newer dedicated switches.
+    static List<string> CodexOptions(bool ephemeral)
     {
-        List<string> args = ["--no-daemon",
-            "-a",
-            "never",
-            "exec",
-            "--skip-git-repo-check",
-            "--ignore-user-config",
-            "--sandbox",
-            "read-only",
-            "--color",
-            "never",
-            "--json"];
-        if (chatModel != null)
-        {
-            args.Add("--ephemeral");
-            if (chatModel.Length > 0) args.AddRange(["--model", chatModel]);
-        }
-        // macOS build 41 passes three switches that some Windows CLIs reject.
+        List<string> args = ["--no-daemon", "-a", "never", "exec", "--skip-git-repo-check"];
+        if (ephemeral) args.Add("--ephemeral");
+        args.AddRange(["--ignore-user-config", "--sandbox", "read-only", "--color", "never", "--json"]);
         foreach (string config in new[] { "web_search=\"disabled\"", "project_doc_max_bytes=0",
             "skills.bundled.enabled=false", "skills.include_instructions=false", "mcp_servers={}" })
             args.AddRange(["-c", config]);
         foreach (string feature in new[] { "shell_tool", "apps", "plugins", "hooks", "memories",
             "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "image_generation" })
             args.AddRange(["-c", "features." + feature + "=false"]);
+        return args;
+    }
+    public static string[] CodexArgs(string[] images)
+    {
+        var args = CodexOptions(ephemeral: false);
         foreach (var image in images) args.AddRange(["--image", image]);
         args.AddRange(["--", "-"]);
+        return args.ToArray();
+    }
+    internal static string[] ChatArgs(string model)
+    {
+        var args = CodexOptions(ephemeral: true);
+        if (model.Length > 0) args.AddRange(["--model", model]);
+        args.Add("-");
         return args.ToArray();
     }
 
@@ -136,7 +135,11 @@ internal static class ChatCLI
             if (model.Length > 0) args = [.. args, "--model", model];
             prompt = JsonSerializer.Serialize(new { @event = "user", message = new { content = prompt } }, json) + "\n";
         }
-        else args = Args([], model);
+        else
+        {
+            args = ChatArgs(model);
+            prompt += "\n";
+        }
         return RunAsync(tool, args, prompt, TimeSpan.FromSeconds(90), token, agy: agy);
     }
 

@@ -76,8 +76,8 @@ internal static partial class Planner
         public bool Pinned { get; set; }
         public double? Left { get; set; }
         public double? Top { get; set; }
-        public double Width { get; set; } = 350;
-        public double Height { get; set; } = 276;
+        public double Width { get; set; } = 316;
+        public double Height { get; set; } = 236;
         [JsonIgnore] public bool HasContent => Link != null || !string.IsNullOrWhiteSpace(Text);
         [JsonIgnore]
         public string Title => Shorten(Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries |
@@ -109,6 +109,7 @@ internal static partial class Planner
             Hub.Say("无法读取本地记录，已保留原文件。");
             return;
         }
+        restoredNotices.UnionWith(book.Events.SelectMany(e => e.Pending).Where(n => n.SnoozeUtc == null));
         selectedNote = book.Notes.OrderByDescending(n => n.Edited).FirstOrDefault();
         foreach (var n in book.Notes.Where(n => n.Pinned)) Pin(n, false);
         Tick();
@@ -242,6 +243,13 @@ internal static partial class Planner
             SinceUtc = utc;
         }
 
+        private DateTime? Consume(DateTime when, int lead, DateTime fromUtc, DateTime nowUtc)
+        {
+            DateTime fire = Trigger(when, lead);
+            if (fire < fromUtc || fire > nowUtc || !Delivered.Add(Token(when, lead))) return null;
+            return fire;
+        }
+
         // Iterate the trigger interval shifted by each lead, not all 365 future days per poll.
         public bool Collect(DateTime utc, DateTime? last, bool resuming)
         {
@@ -265,8 +273,7 @@ internal static partial class Planner
                 {
                     if (Cycle == 0 && day > Start.Date) break;
                     if (At(day) is not DateTime when) continue;
-                    DateTime fire = Trigger(when, lead);
-                    if (fire < from || fire > utc || !Delivered.Add(Token(day, lead))) continue;
+                    if (Consume(when, lead, from, utc) is not DateTime fire) continue;
                     // A completed occurrence still consumes the trigger. Reopening it after
                     // its deadline must not resurrect a stale notification on restart.
                     changed = true;
@@ -280,9 +287,18 @@ internal static partial class Planner
             if (changed) SinceUtc = utc;
             return changed;
         }
-        public void Toggle(DateTime day)
+        public void Toggle(DateTime day, DateTime? nowUtc = null)
         {
-            if (At(day) == null || Completed.Remove(day.Date)) return;
+            if (At(day) is not DateTime when) return;
+            if (IsDone(day))
+            {
+                // A completion can be undone between polls. Mark only elapsed offsets
+                // for this occurrence and keep the poll cursor for missed earlier days.
+                DateTime utc = nowUtc ?? DateTime.UtcNow;
+                foreach (int lead in Offsets) Consume(when, lead, SinceUtc, utc);
+                Completed.Remove(day.Date);
+                return;
+            }
             Completed.Add(day.Date);
             Pending.RemoveAll(p => p.When.Date == day.Date);
         }
@@ -290,7 +306,7 @@ internal static partial class Planner
 
     // Store clock times as local calendar fields, and receipts as UTC instants.
     // A whole-day lead keeps the wall clock across DST. Minutes measure elapsed time.
-    private static DateTime Trigger(DateTime when, int lead, TimeZoneInfo? zone = null)
+    internal static DateTime Trigger(DateTime when, int lead, TimeZoneInfo? zone = null)
     {
         zone ??= TimeZoneInfo.Local;
         DateTime local = DateTime.SpecifyKind(when, DateTimeKind.Unspecified);
@@ -339,6 +355,14 @@ internal static partial class Planner
             row = target ?? new Item { NoteId = e.NoteId };
             if (!book.Tasks.Contains(row)) book.Tasks.Add(row);
             if (row.Done) e.Completed.Add(e.Next(DateTime.Today).Date);
+            // Rescheduling the detached task supersedes its old association even
+            // if the user cancels the newer schedule before restoring the note.
+            for (int i = 0; i < removed.Count; i++)
+            {
+                var old = removed[i];
+                if (old.TaskId == row.Id && old.Event?.Id != e.Id)
+                    removed[i] = (old.Note, old.Index, old.Event, null);
+            }
             row.EventId = e.Id;
         }
         row.Title = e.Title;

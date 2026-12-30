@@ -12,7 +12,6 @@ internal static partial class Hub
     [DllImport("user32.dll")] static extern bool RegisterHotKey(nint handle, int id, uint modifiers, uint code);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint handle, int id);
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
-    [DllImport("user32.dll")] static extern bool GetWindowRect(nint handle, out NativeRect rect);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint handle, nint order, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] static extern int GetWindowLongW(nint handle, int index);
     [DllImport("user32.dll")] static extern int SetWindowLongW(nint handle, int index, int value);
@@ -46,11 +45,52 @@ internal static partial class Hub
         catch (COMException) { desktops = null; }
         catch (Exception e) when (e is InvalidCastException or TypeLoadException) { desktopsUnavailable = true; }
     }
+    [DllImport("user32.dll")] static extern bool IsZoomed(nint hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")] static extern bool GetClientRect(nint hwnd, out NativeRect rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(nint hwnd, ref System.Drawing.Point p);
+    [DllImport("user32.dll")] static extern nint GetWindow(nint hwnd, int command);
+    [DllImport("user32.dll")] static extern nint WindowFromPoint(System.Drawing.Point point);
+    static nint lastForeground;
+    static void SetLevel(Window w, bool pinned, bool raise = false)
+    {
+        if (w.Topmost != pinned) w.Topmost = pinned;
+        var h = new WindowInteropHelper(w).Handle;
+        if (h == 0 || !w.IsVisible) return;
+        const int topmost = 8;
+        bool actual = (GetWindowLongW(h, -20) & topmost) != 0;
+        // HWND_TOPMOST without activation. Repair a native demotion even
+        // when WPF still has Topmost=true (Show Desktop, display changes).
+        if (actual != pinned || pinned && raise)
+            SetWindowPos(h, pinned ? -1 : -2, 0, 0, 0, 0, 0x13);
+    }
+    static void MaintainLevel()
+    {
+        if (pet == null || !pet.IsVisible || !visible || Presenting || ship != null) return;
+        nint foreground = GetForegroundWindow();
+        bool changed = lastForeground != foreground;
+        lastForeground = foreground;
+        if (O.Topmost && pet.WindowState == WindowState.Minimized) pet.WindowState = WindowState.Normal;
+        bool raise = changed && orbit == null && !dragging;
+        SetLevel(pet, O.Topmost, raise);
+        if (badge?.IsVisible == true) SetLevel(badge, O.Topmost, raise);
+        if (bubble?.IsVisible == true) SetLevel(bubble, O.Topmost, raise);
+    }
+    static bool CoversDisplay(nint win, System.Drawing.Rectangle display)
+    {
+        // A maximized / snapped app can have invisible resize borders beyond
+        // the monitor. Only a borderless client occupying the display counts.
+        if (IsZoomed(win) || IsIconic(win) || !GetClientRect(win, out var r)) return false;
+        var pt = new System.Drawing.Point();
+        if (!ClientToScreen(win, ref pt)) return false;
+        return pt.X == display.Left && pt.Y == display.Top && r.R == display.Width && r.B == display.Height &&
+            (GetWindowLongW(win, -16) & 0x00C00000) == 0;
+    }
     public static bool Fullscreen()
     {
         if (Testing || !O.FullScreen) return false;
         var win = GetForegroundWindow();
-        if (win == 0 || !GetWindowRect(win, out var r)) return false;
+        if (win == 0) return false;
         GetWindowThreadProcessId(win, out var pid);
         if (pid == Environment.ProcessId) return false;
         var name = new System.Text.StringBuilder(128);
@@ -58,8 +98,7 @@ internal static partial class Hub
         if (name.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd") return false;
         var monitor = Forms.Screen.FromHandle(win);
         if (monitor.DeviceName != ScreenAt(PetBounds).DeviceName) return false;
-        var b = monitor.Bounds;
-        return r.L <= b.Left && r.T <= b.Top && r.R >= b.Right && r.B >= b.Bottom;
+        return CoversDisplay(win, monitor.Bounds);
     }
     static double Dpi(Forms.Screen screen)
     {
@@ -101,18 +140,14 @@ internal static partial class Hub
         SetWindowPos(h, 0, r.Left + r.Width / 2 - (int)(pet.Width * Dpi(screen) / 2),
             r.Top + r.Height / 2 - (int)(pet.Height * Dpi(screen) / 2), 0, 0, 0x15);
     }
-    static Point CursorPoint()
-    {
-        var p = Forms.Cursor.Position;
-        double f = Dpi(Forms.Screen.FromPoint(p));
-        return new Point(p.X / f, p.Y / f);
-    }
-    static void PassMouse(Window w, bool ignore)
+    internal static void PassMouse(Window w, bool ignore)
     {
         var h = new WindowInteropHelper(w).Handle;
         if (h == 0) return;
         var s = GetWindowLongW(h, -20);
-        SetWindowLongW(h, -20, ignore ? s | 32 : s & ~32);
+        int flags = ignore ? s | 32 : s & ~32;
+        if (w == pet) flags |= 0x08000000 | 0x80; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        if (flags != s) SetWindowLongW(h, -20, flags);
     }
     static readonly string[] shortcuts = { "", "V", "J", "D", "C", "S" };
     static void Unregister()

@@ -103,9 +103,11 @@ internal static partial class Connect
     {
         stopped = true;
         foreach (var source in sources) source.Stop();
+        EndFold();
         floatWindow?.Close();
         ResetChat();
         draftWindow?.Close();
+        reminderWindow?.Close();
     }
 
     sealed class Source(bool agy)
@@ -214,7 +216,12 @@ internal static partial class Connect
     static void ChangeSource(int index, bool on)
     {
         if (index == 0) prefs.Codex = on; else prefs.Agy = on;
-        if (!on) Hub.ForgetWork();
+        if (!on)
+        {
+            EndFold();
+            reminderWindow?.Close();
+            Hub.ForgetWork();
+        }
         Save();
         sources[index].Stop();
         PrivacyChanged();
@@ -229,6 +236,7 @@ internal static partial class Connect
             PrivacyChanged();
             CloseChat();
             draftWindow?.Close();
+            reminderWindow?.Close();
         }
         ShowFloat();
     }
@@ -236,13 +244,14 @@ internal static partial class Connect
     {
         prefs.Collapsed = !prefs.Collapsed;
         Save();
+        if (TryFold()) return;
         ShowFloat();
     }
     public static string? Badge
     {
         get
         {
-            if (!prefs.Float || cards.Length == 0 || hidden || Hub.Presenting) return null;
+            if (!prefs.Float || cards.Length == 0 || hidden || Hub.Presenting || !Hub.PetVisible) return null;
             var parts = new List<string>();
             void Count(string text, int count) { if (count > 0) parts.Add(text + " " + count); }
             Count("…", cards.Count(j => j.Active));
@@ -259,17 +268,18 @@ internal static partial class Connect
         var title = prefs.Names ? Short(job.Project == "未分组" ? job.Title : job.Project) : "";
         return (title.Length > 0 ? title : job.Source) + " · " + (job.Questions > 0 ? "有问题等你回答" : job.State.ToString());
     }
+    static string WorkLine(Job job, bool named)
+    {
+        string label = named && !job.IncompleteName ? Short(job.Project == "未分组" ? job.Title : job.Project) : "";
+        return job.Source + " · " + job.State + (job.Questions > 0 ? " · 待答 " + job.Questions : "")
+            + (label.Length == 0 ? "" : " · " + label);
+    }
     public static string? Summary(bool names)
     {
         if (!Hub.ShareWork || Hub.Presenting) return null;
         var now = DateTime.UtcNow;
         var lines = current.Where(j => j.Active || j.Waiting > 0 || j.Finished && (now - j.End)?.TotalSeconds is >= 0 and <= 300)
-            .Take(8).Select(job =>
-            {
-                string label = prefs.Names && names ? Short(job.Project == "未分组" ? job.Title : job.Project) : "";
-                return job.Source + " · " + job.State + (job.Questions > 0 ? " · 待答 " + job.Questions : "")
-                    + (label.Length == 0 ? "" : " · " + label);
-            });
+            .Take(8).Select(job => WorkLine(job, prefs.Names && names));
         string summary = string.Join("\n", lines);
         return summary.Length == 0 ? null : summary;
     }

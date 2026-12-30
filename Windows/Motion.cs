@@ -49,11 +49,13 @@ internal sealed class Motion
     public double lids, lip, sleepy, yawn, grumpy, freeWrist, fond, restingLids, cheeks, cover, music;
     public Foot left, right;
     public Point look;
+    public readonly double clock;
     public static double Smooth(double t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
     static double hypot(double x, double y) => Sqrt(x * x + y * y);
     static double Max(double x, double y, double z) => Math.Max(Math.Max(x, y), z);
     static double Max(double x, double y) => Math.Max(x, y);
-    public static double Blink(double t) => new Beat(t).gate(0, .078, .116, .245);
+    public static double Blink(double t, bool wink = false) => wink
+        ? Smooth(Min(t / .075, (.270 - t) / .130)) : Smooth(Min(t / .050, (.147 - t) / .088));
     public static Point Rotate(Point p, double x, double y, double a) => new(x + (p.X - x) * Cos(a) - (p.Y - y) * Sin(a), y + (p.Y - y) * Cos(a) + (p.X - x) * Sin(a));
     void HoldCandy(Point target, double angle, double weight)
     {
@@ -65,15 +67,56 @@ internal sealed class Motion
         rightArm = lift * weight; rightElbow += (bend - lift - rightElbow) * weight; wrist += (angle - bend - wrist) * weight;
     }
     public Point Candy() => Rotate(Rotate(Rotate(new Point(741, 581), 761, 712, wrist), 675, 766, rightElbow), 604, 657, rightArm);
-    public static Point Butterfly(double t, Point candy)
+    public static Point Butterfly(double t, Point candy) => AccessoryArt.ButterflyCenter(t, candy);
+    // Blend joints at action boundaries, never two full portraits. An
+    // interrupted candy spin follows the shorter arc during the handoff.
+    public double ReleaseTime => .185 + .175 * Smooth((Max(Max(Abs(leftArm), Abs(rightArm)),
+        Max(Abs(leftArm + leftElbow) * .57, Abs(rightArm + rightElbow) * .72)) - .28) / 1.50);
+    public void Blend(Motion old, double weight)
     {
-        if (t >= .48 && t <= .66) return new(candy.X, candy.Y - 65);
-        var b = new Beat(t);
-        return new(b.curve((0, 22), (.10, 146), (.20, 464), (.27, 745), (.34, 929), (.40, 958), (.48, candy.X), (.66, candy.X), (.72, 930), (.79, 900), (.86, 640), (.93, 318), (1, 90)),
-                   b.curve((0, 358), (.10, 61), (.20, -93), (.27, -35), (.34, 138), (.40, 291), (.48, candy.Y - 65), (.66, candy.Y - 65), (.72, 235), (.79, 28), (.86, -90), (.93, -69), (1, 83)));
+        double Mix(double a, double b) => a + (b - a) * weight;
+        Foot Interpolate(Foot a, Foot b) => new()
+        {
+            lift = Mix(a.lift, b.lift),
+            travel = Mix(a.travel, b.travel),
+            toe = Mix(a.toe, b.toe),
+            forward = Mix(a.forward, b.forward),
+            bearing = Mix(a.bearing, b.bearing)
+        };
+        left = Interpolate(left, old.left); right = Interpolate(right, old.right);
+        look = new Point(Mix(look.X, old.look.X), Mix(look.Y, old.look.Y));
+        spin += IEEERemainder(old.spin - spin, 2 * PI) * weight;
+        hipsX = Mix(hipsX, old.hipsX);
+        hipsY = Mix(hipsY, old.hipsY);
+        roll = Mix(roll, old.roll);
+        ribOffset = Mix(ribOffset, old.ribOffset);
+        headTilt = Mix(headTilt, old.headTilt);
+        hair = Mix(hair, old.hair);
+        puff = Mix(puff, old.puff);
+        frown = Mix(frown, old.frown);
+        leftArm = Mix(leftArm, old.leftArm);
+        leftElbow = Mix(leftElbow, old.leftElbow);
+        rightArm = Mix(rightArm, old.rightArm);
+        rightElbow = Mix(rightElbow, old.rightElbow);
+        wrist = Mix(wrist, old.wrist);
+        heading = Mix(heading, old.heading);
+        turn = Mix(turn, old.turn);
+        bed = Mix(bed, old.bed);
+        lids = Mix(lids, old.lids);
+        lip = Mix(lip, old.lip);
+        sleepy = Mix(sleepy, old.sleepy);
+        yawn = Mix(yawn, old.yawn);
+        grumpy = Mix(grumpy, old.grumpy);
+        freeWrist = Mix(freeWrist, old.freeWrist);
+        fond = Mix(fond, old.fond);
+        restingLids = Mix(restingLids, old.restingLids);
+        cheeks = Mix(cheeks, old.cheeks);
+        cover = Mix(cover, old.cover);
+        music = Mix(music, old.music);
     }
     public Motion(string action, double t, double duration, double time, Point glance, double blink, double breath, bool inBed, double patSide, double grip, double trail)
     {
+        clock = time;
         var b = new Beat(t);
         var w = b.gate(0, .18, .78, 1);
         look = glance; lids = blink; headTilt = glance.X * .017; ribOffset = -breath * .80; hair = -.004 * glance.X;
@@ -384,7 +427,7 @@ internal sealed class Motion
                         hipsY += flick * 9;
                         lids = Max(lids, b.gate(0.26, 0.29, 0.36, 0.435));
                     }
-                    else { lids = Blink(t * duration - 0.105); }
+                    else { lids = Blink(t * duration - 0.105, true); }
                     break;
                 }
             case "pout":
